@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build:
+    name: Build Universal macOS App
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build universal TokuBar.app
+        run: |
+          chmod +x build.sh
+          ./build.sh --ci --universal
+
+      - name: Verify bundle & architectures
+        run: |
+          lipo -info build/TokuBar.app/Contents/MacOS/TokuBar
+          codesign --verify --deep --strict build/TokuBar.app
+          ls -la build/TokuBar.app/Contents/Resources/

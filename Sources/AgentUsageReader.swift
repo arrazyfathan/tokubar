@@ -1,0 +1,821 @@
+import Foundation
+import SQLite3
+
+/// Reads and caches live token usage across Antigravity, Claude Code, Codex, OpenCode, and CommandCode.
+final class AgentUsageReader {
+    private struct FileCacheEntry {
+        let mtime: Date
+        let size: UInt64
+        let snapshot: AgentSessionSnapshot
+    }
+
+    private struct AntigravityQuotaCache {
+        let fetchedAt: Date
+        let gemini5hUsed: Double?
+        let geminiWeeklyUsed: Double?
+        let thirdParty5hUsed: Double?
+        let thirdPartyWeeklyUsed: Double?
+    }
+
+    private var fileCache: [String: FileCacheEntry] = [:]
+    private var agyQuotaCache: AntigravityQuotaCache?
+    private var agyQuotaFetching = false
+    private let agyQuotaLock = NSLock()
+    private let fm = FileManager.default
+    private let home = FileManager.default.homeDirectoryForCurrentUser
+
+    func readAll(presence: RuntimeAgentPresence) -> [AgentSessionSnapshot] {
+        var snapshots: [AgentSessionSnapshot] = []
+
+        if let s = readAntigravity(presence: presence) { snapshots.append(s) }
+        if let s = readClaude(presence: presence) { snapshots.append(s) }
+        if let s = readCodex(presence: presence) { snapshots.append(s) }
+        if let s = readOpenCode(presence: presence) { snapshots.append(s) }
+        if let s = readCommandCode(presence: presence) { snapshots.append(s) }
+
+        // Sort: running in Rex first, then any running, then most recently updated
+        snapshots.sort { lhs, rhs in
+            if lhs.isInRex != rhs.isInRex { return lhs.isInRex }
+            if lhs.isRunning != rhs.isRunning { return lhs.isRunning }
+            return lhs.lastUpdated > rhs.lastUpdated
+        }
+        return snapshots
+    }
+
+    // MARK: - 1. Antigravity (CLI & Desktop)
+
+    private func readAntigravity(presence: RuntimeAgentPresence) -> AgentSessionSnapshot? {
+        let cliBrain = home.appendingPathComponent(".gemini/antigravity-cli/brain")
+        let desktopBrain = home.appendingPathComponent(".gemini/antigravity/brain")
+
+        let cliLatest = newestAntigravityTranscript(in: cliBrain)
+        let desktopLatest = newestAntigravityTranscript(in: desktopBrain)
+
+        let chosen: (url: URL, mtime: Date, size: UInt64)?
+        if presence.isAntigravityFrontmost, let d = desktopLatest {
+            // Prefer desktop transcript if Antigravity.app is focused and updated within 12 hours
+            if let c = cliLatest, c.mtime.timeIntervalSince(d.mtime) > 120 && presence.agentsInRex.contains(.antigravity) {
+                chosen = c
+            } else {
+                chosen = d
+            }
+        } else {
+            switch (cliLatest, desktopLatest) {
+            case let (c?, d?): chosen = c.mtime >= d.mtime ? c : d
+            case let (c?, nil): chosen = c
+            case let (nil, d?): chosen = d
+            case (nil, nil): chosen = nil
+            }
+        }
+
+        guard let file = chosen else { return nil }
+        let isRunning = presence.runningAgents.contains(.antigravity) || Date().timeIntervalSince(file.mtime) < 12
+        let isInRex = presence.agentsInRex.contains(.antigravity)
+
+        if let cached = fileCache[file.url.path], cached.mtime == file.mtime, cached.size == file.size {
+            let refreshed = applyAntigravityQuota(to: cached.snapshot)
+            return withLiveFlags(refreshed, isRunning: isRunning, isInRex: isInRex)
+        }
+
+        guard let data = try? Data(contentsOf: file.url),
+              let content = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+
+        var usage = TokenUsage()
+        var model = ""
+        let convID = file.url.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().lastPathComponent
+
+        for line in content.split(separator: "\n", omittingEmptySubsequences: true) {
+            guard line.contains("\"PLANNER_RESPONSE\""),
+                  let lineData = line.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
+                continue
+            }
+            if let m = obj["model"] as? String, !m.isEmpty {
+                model = m
+            }
+            let inp = obj["input_tokens"] as? Int ?? 0
+            let cacheRead = obj["cache_read_tokens"] as? Int ?? 0
+            let out = obj["output_tokens"] as? Int ?? 0
+
+            // Antigravity logs uncached input_tokens and cache_read_tokens separately
+            usage.inputTokens += max(0, inp)
+            usage.cacheReadTokens += max(0, cacheRead)
+            usage.outputTokens += max(0, out)
+            if inp > 0 || cacheRead > 0 {
+                usage.lastContextTokens = max(0, inp) + max(0, cacheRead)
+            }
+        }
+
+        usage.contextWindow = inferContextWindow(model: model, defaultWindow: 1_000_000)
+
+        let baseSnap = AgentSessionSnapshot(
+            agent: .antigravity,
+            sessionId: convID,
+            title: "Antigravity",
+            model: model.isEmpty ? "gemini" : model,
+            effort: nil,
+            cwd: nil,
+            usage: usage,
+            isRunning: isRunning,
+            isInRex: isInRex,
+            lastUpdated: file.mtime,
+            sourcePath: file.url.path
+        )
+        fileCache[file.url.path] = FileCacheEntry(mtime: file.mtime, size: file.size, snapshot: baseSnap)
+        return applyAntigravityQuota(to: baseSnap)
+    }
+
+    /// Fetches Antigravity's official `agy usage --json` quota (5h & weekly) with caching.
+    /// Runs synchronously once on first call (so `--dump` & startup get data immediately),
+    /// then refreshes asynchronously in the background at most once every 30 seconds.
+    private func applyAntigravityQuota(to snap: AgentSessionSnapshot) -> AgentSessionSnapshot {
+        agyQuotaLock.lock()
+        let currentCache = agyQuotaCache
+        let isFetching = agyQuotaFetching
+        agyQuotaLock.unlock()
+
+        if currentCache == nil && !isFetching {
+            if let fresh = fetchAntigravityQuotaSync() {
+                agyQuotaLock.lock()
+                agyQuotaCache = fresh
+                agyQuotaLock.unlock()
+            }
+        } else if let cache = currentCache, !isFetching, Date().timeIntervalSince(cache.fetchedAt) >= 30 {
+            agyQuotaLock.lock()
+            agyQuotaFetching = true
+            agyQuotaLock.unlock()
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                guard let self = self else { return }
+                let fresh = self.fetchAntigravityQuotaSync()
+                self.agyQuotaLock.lock()
+                if let fresh = fresh {
+                    self.agyQuotaCache = fresh
+                }
+                self.agyQuotaFetching = false
+                self.agyQuotaLock.unlock()
+            }
+        }
+
+        agyQuotaLock.lock()
+        let quota = agyQuotaCache
+        agyQuotaLock.unlock()
+
+        guard let quota = quota else { return snap }
+        var usage = snap.usage
+        let lowerModel = snap.model.lowercased()
+        let isThirdParty = lowerModel.contains("claude") || lowerModel.contains("gpt") || lowerModel.contains("sonnet") || lowerModel.contains("opus")
+        usage.rateLimitPrimaryPercent = isThirdParty ? (quota.thirdParty5hUsed ?? quota.gemini5hUsed) : quota.gemini5hUsed
+        usage.rateLimitSecondaryPercent = isThirdParty ? (quota.thirdPartyWeeklyUsed ?? quota.geminiWeeklyUsed) : quota.geminiWeeklyUsed
+
+        return AgentSessionSnapshot(
+            agent: snap.agent,
+            sessionId: snap.sessionId,
+            title: snap.title,
+            model: snap.model,
+            effort: snap.effort,
+            cwd: snap.cwd,
+            usage: usage,
+            isRunning: snap.isRunning,
+            isInRex: snap.isInRex,
+            lastUpdated: snap.lastUpdated,
+            sourcePath: snap.sourcePath
+        )
+    }
+
+    private func resolveAgyExecutable() -> String? {
+        let candidates = [
+            home.appendingPathComponent(".local/bin/agy").path,
+            "/opt/homebrew/bin/agy",
+            "/usr/local/bin/agy",
+        ]
+        for path in candidates where fm.isExecutableFile(atPath: path) {
+            return path
+        }
+        return nil
+    }
+
+    private func fetchAntigravityQuotaSync() -> AntigravityQuotaCache? {
+        guard let agyPath = resolveAgyExecutable() else { return nil }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: agyPath)
+        process.arguments = ["usage", "--json"]
+
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+
+        do {
+            try process.run()
+        } catch {
+            return nil
+        }
+
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let command = root["command"] as? [String: Any],
+              let cmdData = command["data"] as? [String: Any],
+              let groups = cmdData["groups"] as? [[String: Any]] else {
+            return nil
+        }
+
+        var g5h: Double?
+        var gWeekly: Double?
+        var tp5h: Double?
+        var tpWeekly: Double?
+
+        for group in groups {
+            let groupName = (group["name"] as? String ?? "").lowercased()
+            guard let buckets = group["buckets"] as? [[String: Any]] else { continue }
+            for bucket in buckets {
+                let id = (bucket["id"] as? String ?? "").lowercased()
+                let window = (bucket["window"] as? String ?? "").lowercased()
+                guard let remainingFrac = bucket["remaining_fraction"] as? Double else { continue }
+                let remainingPct = max(0.0, min(100.0, remainingFrac * 100.0))
+
+                if id.hasPrefix("gemini") || groupName.contains("gemini") {
+                    if window == "5h" || id.contains("5h") {
+                        g5h = remainingPct
+                    } else if window == "weekly" || id.contains("weekly") {
+                        gWeekly = remainingPct
+                    }
+                } else {
+                    if window == "5h" || id.contains("5h") {
+                        tp5h = remainingPct
+                    } else if window == "weekly" || id.contains("weekly") {
+                        tpWeekly = remainingPct
+                    }
+                }
+            }
+        }
+
+        return AntigravityQuotaCache(
+            fetchedAt: Date(),
+            gemini5hUsed: g5h,
+            geminiWeeklyUsed: gWeekly,
+            thirdParty5hUsed: tp5h,
+            thirdPartyWeeklyUsed: tpWeekly
+        )
+    }
+
+    private func newestAntigravityTranscript(in brainDir: URL) -> (url: URL, mtime: Date, size: UInt64)? {
+        guard let entries = try? fm.contentsOfDirectory(
+            at: brainDir,
+            includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return nil
+        }
+
+        var best: (url: URL, mtime: Date, size: UInt64)?
+        for dir in entries {
+            let transcript = dir.appendingPathComponent(".system_generated/logs/transcript.jsonl")
+            guard let info = fileStat(transcript) else { continue }
+            if best == nil || info.mtime > best!.mtime {
+                best = (transcript, info.mtime, info.size)
+            }
+        }
+        return best
+    }
+
+    // MARK: - 2. Claude Code (~/.claude/projects/*/*.jsonl)
+
+    private func readClaude(presence: RuntimeAgentPresence) -> AgentSessionSnapshot? {
+        let projectsDir = home.appendingPathComponent(".claude/projects")
+        guard let candidates = recentJSONLFiles(in: projectsDir, maxDepth: 2, excludeSuffix: nil, limit: 8) else {
+            return nil
+        }
+
+        let isRunning = presence.runningAgents.contains(.claude)
+        let isInRex = presence.agentsInRex.contains(.claude)
+
+        for file in candidates {
+            let liveRunning = isRunning || Date().timeIntervalSince(file.mtime) < 15
+            if let cached = fileCache[file.url.path], cached.mtime == file.mtime, cached.size == file.size {
+                if cached.snapshot.usage.totalTokens > 0 {
+                    return withLiveFlags(cached.snapshot, isRunning: liveRunning, isInRex: isInRex)
+                }
+                continue
+            }
+
+            guard let parsed = parseClaudeJSONL(file: file, isRunning: liveRunning, isInRex: isInRex) else {
+                continue
+            }
+            fileCache[file.url.path] = FileCacheEntry(mtime: file.mtime, size: file.size, snapshot: parsed)
+            if parsed.usage.totalTokens > 0 {
+                return parsed
+            }
+        }
+        return nil
+    }
+
+    private func parseClaudeJSONL(file: (url: URL, mtime: Date, size: UInt64), isRunning: Bool, isInRex: Bool) -> AgentSessionSnapshot? {
+        guard let data = try? Data(contentsOf: file.url),
+              let content = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+
+        struct TurnTokens {
+            let input: Int
+            let output: Int
+            let cacheRead: Int
+            let cacheWrite: Int
+        }
+
+        var byMessageID: [String: TurnTokens] = [:]
+        var messageOrder: [String] = []
+        var anonymousCounter = 0
+        var model = ""
+        var cwd: String?
+        var sessionId = file.url.deletingPathExtension().lastPathComponent
+
+        for line in content.split(separator: "\n", omittingEmptySubsequences: true) {
+            guard line.contains("\"usage\""),
+                  let lineData = line.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
+                continue
+            }
+            if let sid = obj["sessionId"] as? String, !sid.isEmpty { sessionId = sid }
+            if let dir = obj["cwd"] as? String, !dir.isEmpty { cwd = dir }
+
+            guard let msg = obj["message"] as? [String: Any],
+                  let usageObj = msg["usage"] as? [String: Any] else {
+                continue
+            }
+            let m = msg["model"] as? String ?? ""
+            if m == "<synthetic>" { continue }
+            if !m.isEmpty { model = m }
+
+            let inp = usageObj["input_tokens"] as? Int ?? 0
+            let out = usageObj["output_tokens"] as? Int ?? 0
+            let cacheRead = usageObj["cache_read_input_tokens"] as? Int ?? 0
+            let cacheWrite = usageObj["cache_creation_input_tokens"] as? Int ?? 0
+
+            let key: String
+            if let mid = msg["id"] as? String, !mid.isEmpty {
+                key = mid
+            } else {
+                anonymousCounter += 1
+                key = "_anon_\(anonymousCounter)"
+            }
+            if byMessageID[key] == nil {
+                messageOrder.append(key)
+            }
+            byMessageID[key] = TurnTokens(input: inp, output: out, cacheRead: cacheRead, cacheWrite: cacheWrite)
+        }
+
+        var usage = TokenUsage()
+        for key in messageOrder {
+            guard let t = byMessageID[key] else { continue }
+            usage.inputTokens += t.input
+            usage.outputTokens += t.output
+            usage.cacheReadTokens += t.cacheRead
+            usage.cacheWriteTokens += t.cacheWrite
+            usage.lastContextTokens = t.input + t.cacheRead + t.cacheWrite
+        }
+        usage.contextWindow = inferContextWindow(model: model, defaultWindow: 200_000)
+
+        return AgentSessionSnapshot(
+            agent: .claude,
+            sessionId: sessionId,
+            title: cwd.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Claude Code",
+            model: model.isEmpty ? "claude" : model,
+            effort: nil,
+            cwd: cwd,
+            usage: usage,
+            isRunning: isRunning,
+            isInRex: isInRex,
+            lastUpdated: file.mtime,
+            sourcePath: file.url.path
+        )
+    }
+
+    // MARK: - 3. Codex (~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl)
+
+    private func readCodex(presence: RuntimeAgentPresence) -> AgentSessionSnapshot? {
+        let sessionsDir = home.appendingPathComponent(".codex/sessions")
+        guard let candidates = recentCodexRollouts(in: sessionsDir, limit: 5) else {
+            return nil
+        }
+
+        let isRunning = presence.runningAgents.contains(.codex)
+        let isInRex = presence.agentsInRex.contains(.codex)
+
+        for file in candidates {
+            let liveRunning = isRunning || Date().timeIntervalSince(file.mtime) < 15
+            if let cached = fileCache[file.url.path], cached.mtime == file.mtime, cached.size == file.size {
+                if cached.snapshot.usage.totalTokens > 0 {
+                    return withLiveFlags(cached.snapshot, isRunning: liveRunning, isInRex: isInRex)
+                }
+                continue
+            }
+
+            guard let parsed = parseCodexJSONL(file: file, isRunning: liveRunning, isInRex: isInRex) else {
+                continue
+            }
+            fileCache[file.url.path] = FileCacheEntry(mtime: file.mtime, size: file.size, snapshot: parsed)
+            if parsed.usage.totalTokens > 0 {
+                return parsed
+            }
+        }
+        return nil
+    }
+
+    private func recentCodexRollouts(in root: URL, limit: Int) -> [(url: URL, mtime: Date, size: UInt64)]? {
+        guard fm.fileExists(atPath: root.path) else { return nil }
+        var found: [(url: URL, mtime: Date, size: UInt64)] = []
+        guard let enumerator = fm.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return nil
+        }
+
+        for case let url as URL in enumerator {
+            guard url.pathExtension == "jsonl" else { continue }
+            guard let info = fileStat(url) else { continue }
+            found.append((url, info.mtime, info.size))
+        }
+        found.sort { $0.mtime > $1.mtime }
+        return Array(found.prefix(limit))
+    }
+
+    private func parseCodexJSONL(file: (url: URL, mtime: Date, size: UInt64), isRunning: Bool, isInRex: Bool) -> AgentSessionSnapshot? {
+        guard let data = try? Data(contentsOf: file.url),
+              let content = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+
+        var usage = TokenUsage()
+        var model = ""
+        var effort: String?
+        var cwd: String?
+        var sessionId = file.url.deletingPathExtension().lastPathComponent
+
+        for line in content.split(separator: "\n", omittingEmptySubsequences: true) {
+            let needsParse = line.contains("\"token_count\"") || line.contains("\"turn_context\"") || line.contains("\"session_meta\"")
+            guard needsParse,
+                  let lineData = line.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+                  let type = obj["type"] as? String,
+                  let payload = obj["payload"] as? [String: Any] else {
+                continue
+            }
+
+            switch type {
+            case "session_meta":
+                if let sid = payload["session_id"] as? String ?? payload["id"] as? String { sessionId = sid }
+                if let dir = payload["cwd"] as? String { cwd = dir }
+            case "turn_context":
+                if let m = payload["model"] as? String, !m.isEmpty { model = m }
+                if let e = payload["effort"] as? String, !e.isEmpty { effort = e }
+                if let dir = payload["cwd"] as? String, !dir.isEmpty { cwd = dir }
+            case "event_msg":
+                guard payload["type"] as? String == "token_count" else { continue }
+                if let info = payload["info"] as? [String: Any] {
+                    if let total = info["total_token_usage"] as? [String: Any] {
+                        let rawInput = total["input_tokens"] as? Int ?? 0
+                        let cached = total["cached_input_tokens"] as? Int ?? 0
+                        let cacheWrite = total["cache_write_input_tokens"] as? Int ?? 0
+                        let output = total["output_tokens"] as? Int ?? 0
+                        let reasoning = total["reasoning_output_tokens"] as? Int ?? 0
+
+                        // Codex total_token_usage.input_tokens includes cached_input_tokens
+                        usage.inputTokens = max(0, rawInput - cached)
+                        usage.cacheReadTokens = max(0, cached)
+                        usage.cacheWriteTokens = max(0, cacheWrite)
+                        usage.outputTokens = max(0, output)
+                        usage.reasoningTokens = max(0, reasoning)
+                    }
+                    if let last = info["last_token_usage"] as? [String: Any] {
+                        usage.lastContextTokens = last["input_tokens"] as? Int ?? 0
+                    }
+                    if let ctxWin = info["model_context_window"] as? Int, ctxWin > 0 {
+                        usage.contextWindow = ctxWin
+                    }
+                }
+                if let limits = payload["rate_limits"] as? [String: Any] {
+                    if let primary = limits["primary"] as? [String: Any],
+                       let usedPct = primary["used_percent"] as? Double {
+                        usage.rateLimitPrimaryPercent = max(0.0, min(100.0, 100.0 - usedPct))
+                    }
+                    if let secondary = limits["secondary"] as? [String: Any],
+                       let usedPct = secondary["used_percent"] as? Double {
+                        usage.rateLimitSecondaryPercent = max(0.0, min(100.0, 100.0 - usedPct))
+                    }
+                }
+            default:
+                break
+            }
+        }
+
+        if usage.contextWindow == 0 {
+            usage.contextWindow = inferContextWindow(model: model, defaultWindow: 258_400)
+        }
+
+        return AgentSessionSnapshot(
+            agent: .codex,
+            sessionId: sessionId,
+            title: cwd.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Codex",
+            model: model.isEmpty ? "codex" : model,
+            effort: effort,
+            cwd: cwd,
+            usage: usage,
+            isRunning: isRunning,
+            isInRex: isInRex,
+            lastUpdated: file.mtime,
+            sourcePath: file.url.path
+        )
+    }
+
+    // MARK: - 4. OpenCode (~/.local/share/opencode/opencode.db)
+
+    private func readOpenCode(presence: RuntimeAgentPresence) -> AgentSessionSnapshot? {
+        let dbURL = home.appendingPathComponent(".local/share/opencode/opencode.db")
+        guard fm.fileExists(atPath: dbURL.path) else { return nil }
+
+        var db: OpaquePointer?
+        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX
+        guard sqlite3_open_v2(dbURL.path, &db, flags, nil) == SQLITE_OK, let db = db else {
+            if let db = db { sqlite3_close(db) }
+            return nil
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 100)
+
+        let sql = """
+        SELECT id, title, directory, model,
+               tokens_input, tokens_output, tokens_reasoning,
+               tokens_cache_read, tokens_cache_write, cost, time_updated
+        FROM session
+        WHERE (tokens_input + tokens_output + tokens_cache_read) > 0
+        ORDER BY time_updated DESC
+        LIMIT 1;
+        """
+
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt = stmt else {
+            return nil
+        }
+        defer { sqlite3_finalize(stmt) }
+
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+
+        let sessionId = sqliteText(stmt, 0) ?? "opencode"
+        let title = sqliteText(stmt, 1) ?? "OpenCode"
+        let directory = sqliteText(stmt, 2)
+        let rawModel = sqliteText(stmt, 3) ?? ""
+
+        var usage = TokenUsage()
+        usage.inputTokens = Int(sqlite3_column_int64(stmt, 4))
+        usage.outputTokens = Int(sqlite3_column_int64(stmt, 5))
+        usage.reasoningTokens = Int(sqlite3_column_int64(stmt, 6))
+        usage.cacheReadTokens = Int(sqlite3_column_int64(stmt, 7))
+        usage.cacheWriteTokens = Int(sqlite3_column_int64(stmt, 8))
+        usage.costUsd = sqlite3_column_double(stmt, 9)
+        let updatedMs = sqlite3_column_int64(stmt, 10)
+        let updatedDate = Date(timeIntervalSince1970: Double(updatedMs) / 1000.0)
+
+        var model = rawModel
+        var effort: String?
+        if let mData = rawModel.data(using: .utf8),
+           let mObj = try? JSONSerialization.jsonObject(with: mData) as? [String: Any] {
+            if let mid = mObj["id"] as? String {
+                model = mid
+            }
+            if let variant = mObj["variant"] as? String, !variant.isEmpty, variant.lowercased() != "default" {
+                effort = variant
+            }
+        }
+
+        // Also query the most recent assistant message with tokens for last-turn context estimate
+        let msgSQL = "SELECT data FROM message WHERE session_id = ? AND data LIKE '%\"tokens\"%' ORDER BY time_updated DESC LIMIT 1;"
+        var msgStmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, msgSQL, -1, &msgStmt, nil) == SQLITE_OK, let msgStmt = msgStmt {
+            defer { sqlite3_finalize(msgStmt) }
+            sqlite3_bind_text(msgStmt, 1, (sessionId as NSString).utf8String, -1, nil)
+            if sqlite3_step(msgStmt) == SQLITE_ROW,
+               let jsonStr = sqliteText(msgStmt, 0),
+               let jsonData = jsonStr.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] {
+                if model.isEmpty, let mid = obj["modelID"] as? String {
+                    model = mid
+                }
+                if let tokens = obj["tokens"] as? [String: Any] {
+                    let inp = tokens["input"] as? Int ?? 0
+                    let cacheObj = tokens["cache"] as? [String: Any]
+                    let cacheRead = cacheObj?["read"] as? Int ?? 0
+                    let cacheWrite = cacheObj?["write"] as? Int ?? 0
+                    if inp + cacheRead + cacheWrite > 0 {
+                        usage.lastContextTokens = inp + cacheRead + cacheWrite
+                    }
+                }
+            }
+        }
+
+        usage.contextWindow = inferContextWindow(model: model, defaultWindow: 128_000)
+        let isRunning = presence.runningAgents.contains(.opencode) || Date().timeIntervalSince(updatedDate) < 15
+        let isInRex = presence.agentsInRex.contains(.opencode)
+
+        return AgentSessionSnapshot(
+            agent: .opencode,
+            sessionId: sessionId,
+            title: title,
+            model: model.isEmpty ? "opencode" : model,
+            effort: effort,
+            cwd: directory,
+            usage: usage,
+            isRunning: isRunning,
+            isInRex: isInRex,
+            lastUpdated: updatedDate,
+            sourcePath: dbURL.path
+        )
+    }
+
+    private func sqliteText(_ stmt: OpaquePointer, _ index: Int32) -> String? {
+        guard let cStr = sqlite3_column_text(stmt, index) else { return nil }
+        return String(cString: cStr)
+    }
+
+    // MARK: - 5. CommandCode (~/.commandcode/projects/*/*.jsonl)
+
+    private func readCommandCode(presence: RuntimeAgentPresence) -> AgentSessionSnapshot? {
+        let projectsDir = home.appendingPathComponent(".commandcode/projects")
+        guard let candidates = recentJSONLFiles(in: projectsDir, maxDepth: 2, excludeSuffix: ".checkpoints.jsonl", limit: 6) else {
+            return nil
+        }
+
+        let isRunning = presence.runningAgents.contains(.commandcode)
+        let isInRex = presence.agentsInRex.contains(.commandcode)
+
+        for file in candidates {
+            let liveRunning = isRunning || Date().timeIntervalSince(file.mtime) < 15
+            if let cached = fileCache[file.url.path], cached.mtime == file.mtime, cached.size == file.size {
+                if cached.snapshot.usage.totalTokens > 0 {
+                    return withLiveFlags(cached.snapshot, isRunning: liveRunning, isInRex: isInRex)
+                }
+                continue
+            }
+
+            guard let parsed = parseCommandCodeJSONL(file: file, isRunning: liveRunning, isInRex: isInRex) else {
+                continue
+            }
+            fileCache[file.url.path] = FileCacheEntry(mtime: file.mtime, size: file.size, snapshot: parsed)
+            if parsed.usage.totalTokens > 0 {
+                return parsed
+            }
+        }
+        return nil
+    }
+
+    private func parseCommandCodeJSONL(file: (url: URL, mtime: Date, size: UInt64), isRunning: Bool, isInRex: Bool) -> AgentSessionSnapshot? {
+        guard let data = try? Data(contentsOf: file.url),
+              let content = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+
+        var usage = TokenUsage()
+        var model = ""
+        var effort: String?
+        let sessionId = file.url.deletingPathExtension().lastPathComponent
+        var title = "CommandCode"
+
+        // Optional sibling .meta.json for human-readable title
+        let metaURL = file.url.deletingPathExtension().appendingPathExtension("meta.json")
+        if let metaData = try? Data(contentsOf: metaURL),
+           let metaObj = try? JSONSerialization.jsonObject(with: metaData) as? [String: Any],
+           let metaTitle = metaObj["title"] as? String, !metaTitle.isEmpty {
+            title = metaTitle
+        }
+
+        for line in content.split(separator: "\n", omittingEmptySubsequences: true) {
+            guard line.contains("\"usage\""),
+                  let lineData = line.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+                  let usageObj = obj["usage"] as? [String: Any] else {
+                continue
+            }
+            if let m = obj["model"] as? String, !m.isEmpty {
+                model = m
+            }
+            if let e = (obj["reasoningEffort"] as? String) ?? (obj["effort"] as? String), !e.isEmpty {
+                effort = e
+            }
+            let rawInput = usageObj["inputTokens"] as? Int ?? 0
+            let output = usageObj["outputTokens"] as? Int ?? 0
+            let cacheRead = usageObj["cacheReadTokens"] as? Int ?? 0
+            let cacheWrite = usageObj["cacheWriteTokens"] as? Int ?? 0
+            let cost = usageObj["costUsd"] as? Double ?? 0
+
+            // CommandCode inputTokens includes cacheReadTokens on cached turns
+            let nonCachedInput = (cacheRead > 0 && rawInput >= cacheRead) ? (rawInput - cacheRead) : rawInput
+            usage.inputTokens += max(0, nonCachedInput)
+            usage.cacheReadTokens += max(0, cacheRead)
+            usage.cacheWriteTokens += max(0, cacheWrite)
+            usage.outputTokens += max(0, output)
+            usage.costUsd += cost
+
+            if rawInput > 0 {
+                usage.lastContextTokens = rawInput
+            }
+        }
+
+        usage.contextWindow = inferContextWindow(model: model, defaultWindow: 128_000)
+
+        return AgentSessionSnapshot(
+            agent: .commandcode,
+            sessionId: sessionId,
+            title: title,
+            model: model.isEmpty ? "commandcode" : model,
+            effort: effort,
+            cwd: nil,
+            usage: usage,
+            isRunning: isRunning,
+            isInRex: isInRex,
+            lastUpdated: file.mtime,
+            sourcePath: file.url.path
+        )
+    }
+
+    // MARK: - Helpers
+
+    private func recentJSONLFiles(
+        in root: URL,
+        maxDepth: Int,
+        excludeSuffix: String?,
+        limit: Int
+    ) -> [(url: URL, mtime: Date, size: UInt64)]? {
+        guard fm.fileExists(atPath: root.path) else { return nil }
+        var found: [(url: URL, mtime: Date, size: UInt64)] = []
+        guard let projectDirs = try? fm.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return nil
+        }
+
+        // Sort project directories by most recent modification first so we inspect hot projects immediately
+        let sortedDirs = projectDirs.sorted { a, b in
+            let ma = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let mb = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return ma > mb
+        }
+
+        for dir in sortedDirs.prefix(15) {
+            guard let files = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey],
+                options: [.skipsHiddenFiles]
+            ) else {
+                continue
+            }
+            for url in files {
+                guard url.pathExtension == "jsonl" else { continue }
+                if let excl = excludeSuffix, url.lastPathComponent.hasSuffix(excl) { continue }
+                guard let info = fileStat(url), info.size > 0 else { continue }
+                found.append((url, info.mtime, info.size))
+            }
+        }
+        found.sort { $0.mtime > $1.mtime }
+        return Array(found.prefix(limit))
+    }
+
+    private func fileStat(_ url: URL) -> (mtime: Date, size: UInt64)? {
+        guard let attrs = try? fm.attributesOfItem(atPath: url.path),
+              let mtime = attrs[.modificationDate] as? Date else {
+            return nil
+        }
+        let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+        return (mtime, size)
+    }
+
+    private func withLiveFlags(_ s: AgentSessionSnapshot, isRunning: Bool, isInRex: Bool) -> AgentSessionSnapshot {
+        AgentSessionSnapshot(
+            agent: s.agent,
+            sessionId: s.sessionId,
+            title: s.title,
+            model: s.model,
+            effort: s.effort,
+            cwd: s.cwd,
+            usage: s.usage,
+            isRunning: isRunning,
+            isInRex: isInRex,
+            lastUpdated: s.lastUpdated,
+            sourcePath: s.sourcePath
+        )
+    }
+
+    private func inferContextWindow(model: String, defaultWindow: Int) -> Int {
+        let m = model.lowercased()
+        if m.contains("gemini") { return 1_000_000 }
+        if m.contains("claude") || m.contains("sonnet") || m.contains("opus") || m.contains("haiku") { return 200_000 }
+        if m.contains("gpt-5") || m.contains("gpt-6") || m.contains("o3") || m.contains("o4") { return 258_400 }
+        if m.contains("deepseek") { return 128_000 }
+        return defaultWindow
+    }
+}

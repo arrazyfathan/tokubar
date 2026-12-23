@@ -1,0 +1,748 @@
+import AppKit
+import Foundation
+import QuartzCore
+
+private extension NSTouchBarItem.Identifier {
+    static let trayItem = NSTouchBarItem.Identifier("com.tokubar.tray")
+    static let tokenDashboard = NSTouchBarItem.Identifier("com.tokubar.dashboard")
+}
+
+private final class TouchBarDocumentView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+/// Reusable 30pt-high OLED Touch Bar dashboard strip used on BOTH the real physical Touch Bar
+/// and the interactive MacBook Pro Touch Bar preview inside TokuBar's window.
+/// Dynamically orders sections according to `Preferences.shared.sectionOrder`.
+final class TokenDashboardView: NSView {
+    private let containerStack = NSStackView()
+
+    // Section 1: Agent & Model badge
+    private let badgeContainer = NSView()
+    private let statusDot = NSView()
+    private let agentIconView = NSImageView()
+    private let agentLabel = NSTextField(labelWithString: "AGY")
+    private let modelLabel = NSTextField(labelWithString: "")
+
+    // Other reorderable sections
+    private let primaryLimitGauge = LimitGaugeView(label: "5H")
+    private let weeklyLimitGauge = LimitGaugeView(label: "7D")
+    private let ctxGauge = LimitGaugeView(label: "CTX")
+    private let inPill = MetricPillView(label: "IN")
+    private let outPill = MetricPillView(label: "OUT")
+    private let cachePill = MetricPillView(label: "CACHE")
+    private let totalContainer = NSStackView()
+    private let totalPill = MetricPillView(label: "TOT")
+    private let deltaLabel = NSTextField(labelWithString: "")
+    private let costLabel = NSTextField(labelWithString: "")
+
+    private var currentOrder: [TouchBarSection] = []
+    private var isPulsing = false
+    private var lastTrackedSessionKey: String?
+    private var lastTrackedTotalTokens: Int = 0
+    private var deltaHideWorkItem: DispatchWorkItem?
+
+    var onBadgeTap: (() -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setupUI()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) not supported")
+    }
+
+    private func setupUI() {
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+
+        containerStack.orientation = .horizontal
+        containerStack.alignment = .centerY
+        containerStack.spacing = 10
+        containerStack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(containerStack)
+
+        NSLayoutConstraint.activate([
+            containerStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            containerStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            containerStack.topAnchor.constraint(equalTo: topAnchor),
+            containerStack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            heightAnchor.constraint(equalToConstant: 30),
+        ])
+
+        // Agent + Model badge (clickable to cycle agents)
+        badgeContainer.wantsLayer = true
+        badgeContainer.layer?.cornerRadius = 6
+        badgeContainer.layer?.backgroundColor = NSColor(white: 0.18, alpha: 1.0).cgColor
+        badgeContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        let click = NSClickGestureRecognizer(target: self, action: #selector(handleBadgeClick))
+        badgeContainer.addGestureRecognizer(click)
+
+        statusDot.wantsLayer = true
+        statusDot.layer?.cornerRadius = 3.5
+        statusDot.translatesAutoresizingMaskIntoConstraints = false
+
+        agentIconView.translatesAutoresizingMaskIntoConstraints = false
+        agentIconView.imageScaling = .scaleProportionallyDown
+
+        agentLabel.font = NSFont.systemFont(ofSize: 11, weight: .bold)
+        agentLabel.textColor = .white
+        agentLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        modelLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        modelLabel.textColor = NSColor(white: 0.86, alpha: 1.0)
+        modelLabel.lineBreakMode = .byTruncatingTail
+        modelLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let badgeStack = NSStackView(views: [statusDot, agentIconView, agentLabel, modelLabel])
+        badgeStack.orientation = .horizontal
+        badgeStack.alignment = .centerY
+        badgeStack.spacing = 5
+        badgeStack.translatesAutoresizingMaskIntoConstraints = false
+        badgeContainer.addSubview(badgeStack)
+
+        NSLayoutConstraint.activate([
+            statusDot.widthAnchor.constraint(equalToConstant: 7),
+            statusDot.heightAnchor.constraint(equalToConstant: 7),
+            agentIconView.widthAnchor.constraint(equalToConstant: 15),
+            agentIconView.heightAnchor.constraint(equalToConstant: 15),
+            badgeStack.leadingAnchor.constraint(equalTo: badgeContainer.leadingAnchor, constant: 8),
+            badgeStack.trailingAnchor.constraint(equalTo: badgeContainer.trailingAnchor, constant: -8),
+            badgeStack.centerYAnchor.constraint(equalTo: badgeContainer.centerYAnchor),
+            badgeContainer.heightAnchor.constraint(equalToConstant: 24),
+        ])
+
+        // Total + live delta pill container
+        deltaLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .bold)
+        deltaLabel.textColor = NSColor(calibratedRed: 0.25, green: 0.94, blue: 0.54, alpha: 1.0)
+        deltaLabel.isHidden = true
+        deltaLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        totalContainer.orientation = .horizontal
+        totalContainer.alignment = .firstBaseline
+        totalContainer.spacing = 4
+        totalContainer.translatesAutoresizingMaskIntoConstraints = false
+        totalContainer.addArrangedSubview(totalPill)
+        totalContainer.addArrangedSubview(deltaLabel)
+
+        costLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        costLabel.textColor = NSColor(calibratedRed: 0.98, green: 0.80, blue: 0.34, alpha: 1.0)
+        costLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        applySectionOrder(Preferences.shared.sectionOrder, animated: false)
+    }
+
+    private func view(for section: TouchBarSection) -> NSView {
+        switch section {
+        case .agentBadge: return badgeContainer
+        case .fiveHourLimit: return primaryLimitGauge
+        case .weeklyLimit: return weeklyLimitGauge
+        case .contextWindow: return ctxGauge
+        case .cost: return costLabel
+        case .inputTokens: return inPill
+        case .outputTokens: return outPill
+        case .cacheTokens: return cachePill
+        case .totalTokens: return totalContainer
+        }
+    }
+
+    func applySectionOrder(_ order: [TouchBarSection], animated: Bool) {
+        if order == currentOrder && !containerStack.arrangedSubviews.isEmpty { return }
+        currentOrder = order
+
+        let applyChange = {
+            for existing in self.containerStack.arrangedSubviews {
+                self.containerStack.removeArrangedSubview(existing)
+            }
+            for section in order {
+                self.containerStack.addArrangedSubview(self.view(for: section))
+            }
+        }
+
+        if animated && !Motion.reduceMotion {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = Motion.reorderDuration
+                ctx.timingFunction = Motion.easeInOut
+                ctx.allowsImplicitAnimation = true
+                applyChange()
+                self.layoutSubtreeIfNeeded()
+            }
+        } else {
+            applyChange()
+        }
+    }
+
+    @objc private func handleBadgeClick() {
+        onBadgeTap?()
+    }
+
+    func update(snapshot: AgentSessionSnapshot?, activeCount: Int, animatedOrder: Bool = false) {
+        let prefs = Preferences.shared
+        applySectionOrder(prefs.sectionOrder, animated: animatedOrder)
+
+        guard let snap = snapshot else {
+            setPulse(active: false)
+            badgeContainer.isHidden = false
+            statusDot.isHidden = !prefs.showStatusDot
+            statusDot.layer?.backgroundColor = NSColor(white: 0.45, alpha: 1.0).cgColor
+            agentIconView.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)
+            agentIconView.contentTintColor = NSColor(white: 0.72, alpha: 1.0)
+            agentLabel.isHidden = false
+            agentLabel.stringValue = "TokuBar"
+            agentLabel.textColor = NSColor(white: 0.90, alpha: 1.0)
+            modelLabel.stringValue = "Waiting for agent…"
+            primaryLimitGauge.isHidden = true
+            weeklyLimitGauge.isHidden = true
+            ctxGauge.isHidden = true
+            inPill.isHidden = true
+            outPill.isHidden = true
+            cachePill.isHidden = true
+            totalContainer.isHidden = true
+            deltaLabel.isHidden = true
+            costLabel.isHidden = true
+            return
+        }
+
+        let accent = snap.agent.accentColor
+
+        // 1. Agent & Model badge
+        let showBadge = prefs.isSectionEnabled(.agentBadge)
+        badgeContainer.isHidden = !showBadge
+        if showBadge {
+            statusDot.isHidden = !prefs.showStatusDot
+            if prefs.showStatusDot {
+                statusDot.layer?.backgroundColor = snap.isRunning
+                    ? NSColor(calibratedRed: 0.22, green: 0.90, blue: 0.48, alpha: 1.0).cgColor
+                    : accent.withAlphaComponent(0.65).cgColor
+                setPulse(active: snap.isRunning)
+            } else {
+                setPulse(active: false)
+            }
+
+            agentIconView.image = snap.agent.brandIcon(pointSize: 15, forLightBackground: false)
+            agentIconView.contentTintColor = nil
+
+            agentLabel.isHidden = !prefs.showAgentName
+            if prefs.showAgentName {
+                let countSuffix = activeCount > 1 ? " · \(activeCount)" : ""
+                agentLabel.stringValue = snap.agent.shortName + countSuffix
+                agentLabel.textColor = accent
+            }
+            modelLabel.stringValue = snap.shortModel
+        } else {
+            setPulse(active: false)
+        }
+
+        var shownAnyMetric = false
+
+        // 2. 5-Hour Limit (remaining %)
+        if prefs.isSectionEnabled(.fiveHourLimit), let primaryPct = snap.usage.rateLimitPrimaryPercent {
+            primaryLimitGauge.isHidden = false
+            primaryLimitGauge.update(percent: primaryPct, accent: accent, showBar: true, isRemaining: true)
+            shownAnyMetric = true
+        } else {
+            primaryLimitGauge.isHidden = true
+        }
+
+        // 3. Weekly Limit (remaining %)
+        if prefs.isSectionEnabled(.weeklyLimit), let weeklyPct = snap.usage.rateLimitSecondaryPercent {
+            weeklyLimitGauge.isHidden = false
+            weeklyLimitGauge.update(percent: weeklyPct, accent: accent, showBar: true, isRemaining: true)
+            shownAnyMetric = true
+        } else {
+            weeklyLimitGauge.isHidden = true
+        }
+
+        // 4. Context Window (used %)
+        if prefs.isSectionEnabled(.contextWindow), let ctxFrac = snap.usage.contextPercent {
+            ctxGauge.isHidden = false
+            ctxGauge.update(percent: ctxFrac * 100.0, accent: accent, showBar: true, isRemaining: false)
+            shownAnyMetric = true
+        } else {
+            ctxGauge.isHidden = true
+        }
+
+        // 5. Optional token pills
+        let showIn = prefs.isSectionEnabled(.inputTokens)
+        inPill.isHidden = !showIn
+        if showIn {
+            inPill.setValue(TokenUsage.formatCount(snap.usage.inputTokens), valueColor: .white)
+            shownAnyMetric = true
+        }
+
+        let showOut = prefs.isSectionEnabled(.outputTokens)
+        outPill.isHidden = !showOut
+        if showOut {
+            outPill.setValue(TokenUsage.formatCount(snap.usage.outputTokens), valueColor: NSColor(calibratedRed: 0.56, green: 0.88, blue: 1.0, alpha: 1.0))
+            shownAnyMetric = true
+        }
+
+        let showCache = prefs.isSectionEnabled(.cacheTokens) && snap.usage.cacheReadTokens > 0
+        cachePill.isHidden = !showCache
+        if showCache {
+            cachePill.setValue(TokenUsage.formatCount(snap.usage.cacheReadTokens), valueColor: NSColor(calibratedRed: 0.60, green: 0.95, blue: 0.68, alpha: 1.0))
+            shownAnyMetric = true
+        }
+
+        let showCost = prefs.isSectionEnabled(.cost) && TokenUsage.formatCost(snap.usage.costUsd) != nil
+        costLabel.isHidden = !showCost
+        if showCost, let costText = TokenUsage.formatCost(snap.usage.costUsd) {
+            costLabel.stringValue = costText
+            shownAnyMetric = true
+        }
+
+        // Fallback to TOT if no metric at all would be visible for this agent
+        let showTotal = prefs.isSectionEnabled(.totalTokens) || (!shownAnyMetric && !showBadge)
+        totalContainer.isHidden = !showTotal
+        if showTotal {
+            totalPill.setValue(TokenUsage.formatCount(snap.usage.totalTokens), valueColor: accent)
+        }
+
+        // Live +delta flash
+        let anyTokenShown = showIn || showOut || showCache || showTotal
+        let sessionKey = "\(snap.agent.rawValue):\(snap.sessionId)"
+        if lastTrackedSessionKey == sessionKey {
+            let delta = snap.usage.totalTokens - lastTrackedTotalTokens
+            if delta > 0 && anyTokenShown {
+                showDeltaFlash(delta: delta)
+            }
+        } else {
+            deltaHideWorkItem?.cancel()
+            deltaLabel.isHidden = true
+        }
+        lastTrackedSessionKey = sessionKey
+        lastTrackedTotalTokens = snap.usage.totalTokens
+    }
+
+    private func setPulse(active: Bool) {
+        if active == isPulsing { return }
+        isPulsing = active
+        if active {
+            let anim = CABasicAnimation(keyPath: "opacity")
+            anim.fromValue = 1.0
+            anim.toValue = 0.28
+            anim.duration = 0.9
+            anim.autoreverses = true
+            anim.repeatCount = .infinity
+            anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            statusDot.layer?.add(anim, forKey: "pulse")
+        } else {
+            statusDot.layer?.removeAnimation(forKey: "pulse")
+            statusDot.layer?.opacity = 1.0
+        }
+    }
+
+    private func showDeltaFlash(delta: Int) {
+        deltaHideWorkItem?.cancel()
+        deltaLabel.stringValue = "+\(TokenUsage.formatCount(delta))"
+        deltaLabel.isHidden = false
+        let work = DispatchWorkItem { [weak self] in
+            self?.deltaLabel.isHidden = true
+        }
+        deltaHideWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0, execute: work)
+    }
+}
+
+private final class MetricPillView: NSView {
+    private let keyLabel = NSTextField(labelWithString: "")
+    private let valLabel = NSTextField(labelWithString: "0")
+
+    init(label: String) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+
+        keyLabel.stringValue = label
+        keyLabel.font = NSFont.systemFont(ofSize: 9, weight: .semibold)
+        keyLabel.textColor = NSColor(white: 0.58, alpha: 1.0)
+        keyLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        valLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+        valLabel.textColor = .white
+        valLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let stack = NSStackView(views: [keyLabel, valLabel])
+        stack.orientation = .horizontal
+        stack.alignment = .firstBaseline
+        stack.spacing = 3
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) not supported")
+    }
+
+    func setValue(_ text: String, valueColor: NSColor) {
+        valLabel.stringValue = text
+        valLabel.textColor = valueColor
+    }
+}
+
+private final class LimitGaugeView: NSView {
+    private let keyLabel = NSTextField(labelWithString: "")
+    private let trackView = NSView()
+    private let fillView = NSView()
+    private let valLabel = NSTextField(labelWithString: "0%")
+    private var fillWidthConstraint: NSLayoutConstraint?
+
+    init(label: String) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+
+        keyLabel.stringValue = label
+        keyLabel.font = NSFont.systemFont(ofSize: 9, weight: .semibold)
+        keyLabel.textColor = NSColor(white: 0.58, alpha: 1.0)
+        keyLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        trackView.wantsLayer = true
+        trackView.layer?.cornerRadius = 3
+        trackView.layer?.backgroundColor = NSColor(white: 0.22, alpha: 1.0).cgColor
+        trackView.translatesAutoresizingMaskIntoConstraints = false
+
+        fillView.wantsLayer = true
+        fillView.layer?.cornerRadius = 3
+        fillView.translatesAutoresizingMaskIntoConstraints = false
+        trackView.addSubview(fillView)
+
+        valLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+        valLabel.textColor = .white
+        valLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let fillWidth = fillView.widthAnchor.constraint(equalToConstant: 0)
+        fillWidthConstraint = fillWidth
+
+        let stack = NSStackView(views: [keyLabel, trackView, valLabel])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 4
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            trackView.widthAnchor.constraint(equalToConstant: 40),
+            trackView.heightAnchor.constraint(equalToConstant: 6),
+            fillView.leadingAnchor.constraint(equalTo: trackView.leadingAnchor),
+            fillView.topAnchor.constraint(equalTo: trackView.topAnchor),
+            fillView.bottomAnchor.constraint(equalTo: trackView.bottomAnchor),
+            fillWidth,
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) not supported")
+    }
+
+    func update(percent: Double, accent: NSColor, showBar: Bool, isRemaining: Bool = false) {
+        let clamped = max(0.0, min(100.0, percent))
+        let color: NSColor
+        let isWarning: Bool
+        if isRemaining {
+            if clamped <= 10 {
+                color = .systemRed
+                isWarning = true
+            } else if clamped <= 25 {
+                color = .systemOrange
+                isWarning = true
+            } else {
+                color = NSColor(calibratedRed: 0.45, green: 0.85, blue: 0.56, alpha: 1.0)
+                isWarning = false
+            }
+        } else {
+            if clamped >= 85 {
+                color = .systemRed
+                isWarning = true
+            } else if clamped >= 65 {
+                color = .systemOrange
+                isWarning = true
+            } else {
+                color = accent
+                isWarning = false
+            }
+        }
+
+        trackView.isHidden = !showBar
+        let fillFraction = clamped == 0 ? 0.0 : max(0.04, clamped / 100.0)
+        fillWidthConstraint?.constant = CGFloat(40.0 * fillFraction)
+        fillView.layer?.backgroundColor = color.cgColor
+        valLabel.stringValue = "\(Int(clamped.rounded()))%"
+        valLabel.textColor = isWarning ? color : .white
+    }
+}
+
+/// Manages the Touch Bar Control Strip item and full horizontally-scrollable system-modal token strip.
+final class TouchBarController: NSObject, NSTouchBarDelegate {
+    private let bridge = DFRBridge.shared
+    private let modalTouchBar = NSTouchBar()
+    private let trayItem = NSCustomTouchBarItem(identifier: .trayItem)
+    private let trayButton = NSButton(title: "AGY", target: nil, action: nil)
+
+    private let scrollView = NSScrollView()
+    private let documentView = TouchBarDocumentView(frame: NSRect(x: 0, y: 0, width: 800, height: 30))
+    private let stripStack = NSStackView()
+    private let dashboardView = TokenDashboardView(frame: .zero)
+    private let dividerView = NSView()
+    private let switcherControl = NSSegmentedControl()
+
+    private(set) var isModalPresented = false
+    private var manuallyDismissedForBundleID: String?
+    private var currentSnapshots: [AgentSessionSnapshot] = []
+    private var selectedAgent: AgentKind?
+
+    var onSelectAgent: ((AgentKind?) -> Void)?
+
+    override init() {
+        super.init()
+        setupTrayItem()
+        setupModalTouchBar()
+    }
+
+    private func setupTrayItem() {
+        trayButton.target = self
+        trayButton.action = #selector(toggleModalFromTray)
+        trayButton.bezelStyle = .rounded
+        trayButton.imagePosition = .imageLeading
+        trayButton.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+        trayButton.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "TokuBar")
+        trayButton.title = "0"
+        trayItem.view = trayButton
+    }
+
+    private func setupModalTouchBar() {
+        modalTouchBar.delegate = self
+        modalTouchBar.defaultItemIdentifiers = [.tokenDashboard]
+
+        dashboardView.onBadgeTap = { [weak self] in
+            self?.cycleSelectedAgent()
+        }
+
+        dividerView.wantsLayer = true
+        dividerView.layer?.backgroundColor = NSColor(white: 0.28, alpha: 1.0).cgColor
+        dividerView.translatesAutoresizingMaskIntoConstraints = false
+
+        switcherControl.segmentStyle = .rounded
+        switcherControl.trackingMode = .selectOne
+        switcherControl.target = self
+        switcherControl.action = #selector(switcherChanged)
+        switcherControl.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        switcherControl.translatesAutoresizingMaskIntoConstraints = false
+
+        stripStack.orientation = .horizontal
+        stripStack.alignment = .centerY
+        stripStack.spacing = 10
+        stripStack.translatesAutoresizingMaskIntoConstraints = false
+        stripStack.addArrangedSubview(dashboardView)
+        stripStack.addArrangedSubview(dividerView)
+        stripStack.addArrangedSubview(switcherControl)
+
+        documentView.addSubview(stripStack)
+        NSLayoutConstraint.activate([
+            dividerView.widthAnchor.constraint(equalToConstant: 1),
+            dividerView.heightAnchor.constraint(equalToConstant: 16),
+            stripStack.leadingAnchor.constraint(equalTo: documentView.leadingAnchor, constant: 4),
+            stripStack.centerYAnchor.constraint(equalTo: documentView.centerYAnchor),
+            stripStack.heightAnchor.constraint(equalToConstant: 30),
+        ])
+
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+        scrollView.hasHorizontalScroller = false
+        scrollView.hasVerticalScroller = false
+        scrollView.scrollerStyle = .overlay
+        scrollView.horizontalScrollElasticity = .automatic
+        scrollView.verticalScrollElasticity = .none
+        scrollView.documentView = documentView
+        scrollView.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        scrollView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        NSLayoutConstraint.activate([
+            scrollView.heightAnchor.constraint(equalToConstant: 30),
+        ])
+    }
+
+    private func updateScrollDocumentSize() {
+        stripStack.layoutSubtreeIfNeeded()
+        let contentWidth = ceil(stripStack.fittingSize.width) + 12
+        let visibleWidth = max(scrollView.bounds.width, 600)
+        let targetWidth = max(contentWidth, visibleWidth)
+        if abs(documentView.frame.width - targetWidth) > 1 || documentView.frame.height != 30 {
+            documentView.frame = NSRect(x: 0, y: 0, width: targetWidth, height: 30)
+        }
+    }
+
+    func start() {
+        guard bridge.isAvailable else { return }
+        bridge.setShowsCloseBoxWhenFrontMost(true)
+        updateControlStripVisibility()
+    }
+
+    func stop() {
+        dismissModal(manual: false)
+        if bridge.isAvailable {
+            bridge.setControlStripPresence(false, for: .trayItem)
+            bridge.removeSystemTrayItem(trayItem)
+        }
+    }
+
+    func updateControlStripVisibility() {
+        guard bridge.isAvailable else { return }
+        if Preferences.shared.showControlStripPill {
+            bridge.addSystemTrayItem(trayItem)
+            bridge.setControlStripPresence(true, for: .trayItem)
+        } else {
+            bridge.setControlStripPresence(false, for: .trayItem)
+            bridge.removeSystemTrayItem(trayItem)
+        }
+    }
+
+    func update(
+        snapshots: [AgentSessionSnapshot],
+        primarySnapshot: AgentSessionSnapshot?,
+        frontmostBundleID: String?,
+        shouldAutoShow: Bool
+    ) {
+        currentSnapshots = snapshots
+
+        if let dismissed = manuallyDismissedForBundleID, dismissed != frontmostBundleID {
+            manuallyDismissedForBundleID = nil
+        }
+
+        // Update Control Strip pill
+        let prefs = Preferences.shared
+        if let primary = primarySnapshot {
+            trayButton.image = primary.agent.brandIcon(pointSize: 15, forLightBackground: false)
+            trayButton.contentTintColor = nil
+            let prefix = (prefs.showStatusDot && primary.isRunning) ? "● " : ""
+            if prefs.isSectionEnabled(.fiveHourLimit), let rl = primary.usage.rateLimitPrimaryPercent {
+                trayButton.title = "\(prefix)\(Int(rl.rounded()))%"
+            } else if prefs.isSectionEnabled(.contextWindow), let ctx = primary.usage.contextPercent {
+                trayButton.title = "\(prefix)\(Int((ctx * 100).rounded()))%"
+            } else {
+                trayButton.title = prefix + TokenUsage.formatCompact(primary.usage.totalTokens)
+            }
+        } else {
+            trayButton.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "TokuBar")
+            trayButton.contentTintColor = .secondaryLabelColor
+            trayButton.title = "–"
+        }
+
+        // Update dashboard view + scrollable content width
+        let runningCount = snapshots.filter(\.isRunning).count
+        dashboardView.update(snapshot: primarySnapshot, activeCount: runningCount, animatedOrder: false)
+        updateSwitcher(snapshots: snapshots, active: primarySnapshot?.agent)
+        updateScrollDocumentSize()
+
+        guard bridge.isAvailable else { return }
+        switch prefs.displayMode {
+        case .always:
+            if !isModalPresented && manuallyDismissedForBundleID == nil {
+                presentModal()
+            }
+        case .trayOnly:
+            break
+        case .auto:
+            if shouldAutoShow {
+                if !isModalPresented && manuallyDismissedForBundleID != frontmostBundleID {
+                    presentModal()
+                }
+            } else if isModalPresented {
+                dismissModal(manual: false)
+            }
+        }
+    }
+
+    func presentModal() {
+        guard bridge.isAvailable else { return }
+        manuallyDismissedForBundleID = nil
+        bridge.setShowsCloseBoxWhenFrontMost(true)
+        bridge.presentSystemModal(modalTouchBar, placement: 0, systemTrayIdentifier: .trayItem)
+        isModalPresented = true
+    }
+
+    func dismissModal(manual: Bool, frontmostBundleID: String? = nil) {
+        guard bridge.isAvailable else { return }
+        bridge.dismissSystemModal(modalTouchBar)
+        isModalPresented = false
+        if manual {
+            manuallyDismissedForBundleID = frontmostBundleID ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        }
+    }
+
+    @objc func toggleModalFromTray() {
+        if isModalPresented {
+            dismissModal(manual: true)
+        } else {
+            presentModal()
+        }
+    }
+
+    private func updateSwitcher(snapshots: [AgentSessionSnapshot], active: AgentKind?) {
+        let visibleAgents = snapshots.map(\.agent)
+        if !Preferences.shared.showAgentSwitcher || visibleAgents.count <= 1 {
+            dividerView.isHidden = true
+            switcherControl.isHidden = true
+            return
+        }
+        dividerView.isHidden = false
+        switcherControl.isHidden = false
+        if switcherControl.segmentCount != visibleAgents.count {
+            switcherControl.segmentCount = visibleAgents.count
+        }
+        for (idx, agent) in visibleAgents.enumerated() {
+            let isRun = snapshots[idx].isRunning
+            let label = isRun ? "● \(agent.shortName)" : agent.shortName
+            switcherControl.setLabel(label, forSegment: idx)
+            switcherControl.setWidth(0, forSegment: idx)
+            if agent == active {
+                switcherControl.selectedSegment = idx
+            }
+        }
+    }
+
+    @objc private func switcherChanged() {
+        let idx = switcherControl.selectedSegment
+        let visibleAgents = currentSnapshots.map(\.agent)
+        guard idx >= 0 && idx < visibleAgents.count else { return }
+        selectedAgent = visibleAgents[idx]
+        onSelectAgent?(selectedAgent)
+    }
+
+    private func cycleSelectedAgent() {
+        guard currentSnapshots.count > 1 else { return }
+        let order = currentSnapshots.map(\.agent)
+        if let cur = selectedAgent, let idx = order.firstIndex(of: cur) {
+            selectedAgent = order[(idx + 1) % order.count]
+        } else {
+            selectedAgent = order.dropFirst().first ?? order.first
+        }
+        onSelectAgent?(selectedAgent)
+    }
+
+    // MARK: - NSTouchBarDelegate
+
+    func touchBar(_ touchBar: NSTouchBar, makeItemForIdentifier identifier: NSTouchBarItem.Identifier) -> NSTouchBarItem? {
+        switch identifier {
+        case .tokenDashboard:
+            let item = NSCustomTouchBarItem(identifier: identifier)
+            item.view = scrollView
+            item.visibilityPriority = .high
+            return item
+        default:
+            return nil
+        }
+    }
+}
