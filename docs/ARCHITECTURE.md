@@ -16,6 +16,7 @@ Sources/
 ├── FileWatcher.swift            # Kernel kqueue (DispatchSourceFileSystemObject) active log watcher
 ├── ProcessAndRexMonitor.swift   # Process tree inspection, Rex descendant detection, desktop app focus
 ├── AgentUsageReader.swift       # Cached JSONL/SQLite parsers + async `agy usage --json` quota fetcher
+├── AppUpdater.swift             # GitHub Releases API checker, CryptoKit SHA-256 verifier & DMG installer
 ├── TouchBarController.swift     # Reusable TokenDashboardView + real physical Touch Bar / Control Strip
 ├── TouchBarPreviewView.swift    # Interactive 2.5D MacBook Pro hardware deck + live OLED preview
 ├── DraggableSectionListView.swift # Grouped drag-to-reorder section list with pointer capture

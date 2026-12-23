@@ -1,6 +1,11 @@
 import AppKit
 import Foundation
 
+if CommandLine.arguments.contains("--check-update") {
+    print(AppUpdater.shared.checkSyncForCLI())
+    exit(0)
+}
+
 if CommandLine.arguments.contains("--dump") {
     let frontApp = NSWorkspace.shared.frontmostApplication
     let frontBundle = frontApp?.bundleIdentifier

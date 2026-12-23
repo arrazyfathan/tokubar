@@ -24,6 +24,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupStatusBar()
         setupPopoverCallbacks()
 
+        AppUpdater.shared.onStateChanged = { [weak self] state in
+            self?.popoverPanel.updateUpdateState(state)
+        }
+
+        // Silent background update check shortly after launch
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
+            AppUpdater.shared.checkForUpdates(silent: true)
+        }
+
         touchBarController.onSelectAgent = { [weak self] agent in
             Preferences.shared.pinnedAgent = agent
             self?.applyLatestStateToUI()

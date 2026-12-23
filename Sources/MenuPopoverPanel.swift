@@ -79,8 +79,12 @@ final class MenuPopoverPanel: NSWindow {
     // About tab controls
     private let aboutIconButton = TactileIconButton()
     private let aboutTouchBarValue = NSTextField(labelWithString: "")
+    private let updateButton = TactileActionButton(title: "Check for Updates")
+    private let updateStatusLabel = NSTextField(labelWithString: "")
+    private let releaseNotesLink = TactileLinkButton(title: "Release Notes")
     private let copyDiagButton = TactileActionButton(title: "Copy Diagnostics")
     private var copyResetWorkItem: DispatchWorkItem?
+    private var latestAvailableReleaseURL: URL?
 
     private var lastSnapshots: [AgentSessionSnapshot] = []
     private var lastPrimary: AgentSessionSnapshot?
@@ -572,8 +576,12 @@ final class MenuPopoverPanel: NSWindow {
         let actionsRow = NSStackView()
         actionsRow.orientation = .horizontal
         actionsRow.alignment = .centerY
-        actionsRow.spacing = 10
+        actionsRow.spacing = 8
         actionsRow.translatesAutoresizingMaskIntoConstraints = false
+
+        updateButton.onPress = { [weak self] in
+            self?.handleUpdateButtonPress()
+        }
 
         copyDiagButton.onPress = { [weak self] in
             self?.copyDiagnostics()
@@ -584,8 +592,30 @@ final class MenuPopoverPanel: NSWindow {
             self?.onQuit?()
         }
 
+        actionsRow.addArrangedSubview(updateButton)
         actionsRow.addArrangedSubview(copyDiagButton)
         actionsRow.addArrangedSubview(quitBtn)
+
+        // Subtle update status row
+        let statusRow = NSStackView()
+        statusRow.orientation = .horizontal
+        statusRow.alignment = .centerY
+        statusRow.spacing = 6
+        statusRow.translatesAutoresizingMaskIntoConstraints = false
+
+        updateStatusLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+        updateStatusLabel.textColor = .secondaryLabelColor
+        updateStatusLabel.stringValue = ""
+
+        releaseNotesLink.isHidden = true
+        releaseNotesLink.onPress = { [weak self] in
+            if let url = self?.latestAvailableReleaseURL {
+                NSWorkspace.shared.open(url)
+            }
+        }
+
+        statusRow.addArrangedSubview(updateStatusLabel)
+        statusRow.addArrangedSubview(releaseNotesLink)
 
         let copyrightLbl = NSTextField(labelWithString: "© 2026 Ar Razy Fathan Rabbani · Crafted for macOS")
         copyrightLbl.font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
@@ -594,11 +624,91 @@ final class MenuPopoverPanel: NSWindow {
         aboutTabView.addArrangedSubview(heroStack)
         aboutTabView.addArrangedSubview(infoCard)
         aboutTabView.addArrangedSubview(actionsRow)
+        aboutTabView.addArrangedSubview(statusRow)
         aboutTabView.addArrangedSubview(copyrightLbl)
         aboutTabView.setCustomSpacing(16, after: heroStack)
         aboutTabView.setCustomSpacing(14, after: infoCard)
+        aboutTabView.setCustomSpacing(6, after: actionsRow)
 
         infoCard.widthAnchor.constraint(equalTo: aboutTabView.widthAnchor).isActive = true
+    }
+
+    private func handleUpdateButtonPress() {
+        switch AppUpdater.shared.state {
+        case .available:
+            AppUpdater.shared.installAvailableUpdate()
+        case .checking, .downloading, .verifying, .installing:
+            break
+        case .idle, .upToDate, .failed:
+            AppUpdater.shared.checkForUpdates(silent: false)
+        }
+    }
+
+    func updateUpdateState(_ state: UpdateState) {
+        switch state {
+        case .idle:
+            latestAvailableReleaseURL = nil
+            updateButton.setEmphasized(false)
+            updateButton.setMorphTitle("Check for Updates")
+            updateStatusLabel.stringValue = ""
+            updateStatusLabel.textColor = .secondaryLabelColor
+            releaseNotesLink.isHidden = true
+            tabBar.setUpdateBadge(visible: false)
+
+        case .checking:
+            updateButton.setEmphasized(false)
+            updateButton.setMorphTitle("Checking…")
+            updateStatusLabel.stringValue = "Checking GitHub Releases…"
+            updateStatusLabel.textColor = .secondaryLabelColor
+            releaseNotesLink.isHidden = true
+
+        case .upToDate(let current):
+            latestAvailableReleaseURL = nil
+            updateButton.setEmphasized(false)
+            updateButton.setMorphTitle("Check for Updates")
+            updateStatusLabel.stringValue = "TokuBar v\(current) is up to date."
+            updateStatusLabel.textColor = .secondaryLabelColor
+            releaseNotesLink.isHidden = true
+            tabBar.setUpdateBadge(visible: false)
+
+        case .available(let release):
+            latestAvailableReleaseURL = release.htmlURL
+            updateButton.setEmphasized(true)
+            updateButton.setMorphTitle("Update to \(release.tagName)")
+            updateStatusLabel.stringValue = "\(release.tagName) is available."
+            updateStatusLabel.textColor = .labelColor
+            releaseNotesLink.isHidden = false
+            tabBar.setUpdateBadge(visible: true)
+
+        case .downloading(let release, let progress):
+            let pct = Int((progress * 100).rounded())
+            updateButton.setEmphasized(true)
+            updateButton.setTitleImmediate("Downloading \(pct)%")
+            updateStatusLabel.stringValue = "Downloading \(release.dmgFileName)…"
+            updateStatusLabel.textColor = .secondaryLabelColor
+            releaseNotesLink.isHidden = true
+
+        case .verifying(let release):
+            updateButton.setEmphasized(true)
+            updateButton.setMorphTitle("Verifying…")
+            updateStatusLabel.stringValue = "Verifying SHA-256 checksum for \(release.tagName)…"
+            updateStatusLabel.textColor = .secondaryLabelColor
+            releaseNotesLink.isHidden = true
+
+        case .installing(let release):
+            updateButton.setEmphasized(true)
+            updateButton.setMorphTitle("Installing…")
+            updateStatusLabel.stringValue = "Installing \(release.tagName) and relaunching…"
+            updateStatusLabel.textColor = .secondaryLabelColor
+            releaseNotesLink.isHidden = true
+
+        case .failed(let message):
+            updateButton.setEmphasized(false)
+            updateButton.setMorphTitle("Check for Updates")
+            updateStatusLabel.stringValue = message
+            updateStatusLabel.textColor = .systemOrange
+            releaseNotesLink.isHidden = (latestAvailableReleaseURL == nil)
+        }
     }
 
     private func copyDiagnostics() {
@@ -1107,6 +1217,10 @@ private final class SettingsTabBarView: NSView {
         moveIndicator(to: tab, animated: shouldAnimate)
     }
 
+    func setUpdateBadge(visible: Bool) {
+        buttons[.about]?.setBadgeDot(visible: visible)
+    }
+
     private func moveIndicator(to tab: MenuPopoverPanel.Tab, animated: Bool) {
         guard let btn = buttons[tab], btn.frame.width > 0 else { return }
         let target = btn.frame
@@ -1129,6 +1243,7 @@ private final class TabPillButton: NSView {
     var onPress: (() -> Void)?
     private let iconView = NSImageView()
     private let label = NSTextField(labelWithString: "")
+    private let badgeDot = NSView()
     private var isSelected = false
     private var isHovered = false
     private var trackingArea: NSTrackingArea?
@@ -1150,7 +1265,13 @@ private final class TabPillButton: NSView {
         label.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         label.translatesAutoresizingMaskIntoConstraints = false
 
-        let stack = NSStackView(views: [iconView, label])
+        badgeDot.wantsLayer = true
+        badgeDot.layer?.cornerRadius = 2.5
+        badgeDot.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+        badgeDot.isHidden = true
+        badgeDot.translatesAutoresizingMaskIntoConstraints = false
+
+        let stack = NSStackView(views: [iconView, label, badgeDot])
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = 4
@@ -1158,12 +1279,18 @@ private final class TabPillButton: NSView {
         addSubview(stack)
 
         NSLayoutConstraint.activate([
+            badgeDot.widthAnchor.constraint(equalToConstant: 5),
+            badgeDot.heightAnchor.constraint(equalToConstant: 5),
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 5),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5),
         ])
         refreshColors()
+    }
+
+    func setBadgeDot(visible: Bool) {
+        badgeDot.isHidden = !visible
     }
 
     required init?(coder: NSCoder) {
@@ -1618,6 +1745,7 @@ private final class TactileActionButton: NSView {
     var onPress: (() -> Void)?
     private let label = NSTextField(labelWithString: "")
     private var isHovered = false
+    private var isEmphasized = false
     private var trackingArea: NSTrackingArea?
 
     override var mouseDownCanMoveWindow: Bool { false }
@@ -1648,7 +1776,17 @@ private final class TactileActionButton: NSView {
         fatalError("init(coder:) not supported")
     }
 
+    func setEmphasized(_ emphasized: Bool) {
+        isEmphasized = emphasized
+        refreshColors()
+    }
+
+    func setTitleImmediate(_ newTitle: String) {
+        label.stringValue = newTitle
+    }
+
     func setMorphTitle(_ newTitle: String) {
+        if label.stringValue == newTitle { return }
         if Motion.reduceMotion {
             label.stringValue = newTitle
             return
@@ -1675,11 +1813,18 @@ private final class TactileActionButton: NSView {
     private func refreshColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            layer?.backgroundColor = isHovered
-                ? (isDark ? NSColor(white: 1.0, alpha: 0.12) : NSColor(white: 0.0, alpha: 0.06)).cgColor
-                : NSColor.controlBackgroundColor.cgColor
-            layer?.borderWidth = 0.75
-            layer?.borderColor = NSColor.separatorColor.cgColor
+            if isEmphasized {
+                layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(isHovered ? 0.92 : 1.0).cgColor
+                layer?.borderWidth = 0
+                label.textColor = .white
+            } else {
+                layer?.backgroundColor = isHovered
+                    ? (isDark ? NSColor(white: 1.0, alpha: 0.12) : NSColor(white: 0.0, alpha: 0.06)).cgColor
+                    : NSColor.controlBackgroundColor.cgColor
+                layer?.borderWidth = 0.75
+                layer?.borderColor = NSColor.separatorColor.cgColor
+                label.textColor = .labelColor
+            }
         }
     }
 

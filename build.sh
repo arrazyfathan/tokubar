@@ -59,6 +59,7 @@ SOURCES=(
     "$SCRIPT_DIR/Sources/FileWatcher.swift"
     "$SCRIPT_DIR/Sources/ProcessAndRexMonitor.swift"
     "$SCRIPT_DIR/Sources/AgentUsageReader.swift"
+    "$SCRIPT_DIR/Sources/AppUpdater.swift"
     "$SCRIPT_DIR/Sources/TouchBarController.swift"
     "$SCRIPT_DIR/Sources/TouchBarPreviewView.swift"
     "$SCRIPT_DIR/Sources/DraggableSectionListView.swift"
