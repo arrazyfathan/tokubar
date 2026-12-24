@@ -20,7 +20,7 @@
 - **Horizontally Scrollable Strip:** Slide left/right on the Touch Bar whenever additional optional metrics (`IN`, `OUT`, `CACHE`, `TOT`, `$`) are enabled.
 - **Control Strip Pill:** Optional compact pill pinned to the right-side Control Strip to toggle the full bar anytime.
 
-### Native Settings Window (`Layout` · `Agents` · `General` · `About`)
+### Native Settings Window (`Layout` · `Agents` · `Appearance` · `General` · `About`)
 - **Realistic Interactive Touch Bar Preview:** 2.5D MacBook Pro aluminum keyboard deck + recessed OLED Touch Bar preview synced 1:1 with your physical Touch Bar.
 - **Drag-to-Reorder Sections:** Drag any of the 9 sections (`Agent & Model`, `5H`, `7D`, `CTX`, `$`, `IN`, `OUT`, `CACHE`, `TOT`) to customize left-to-right order in real time, with per-section toggles and one-click reset.
 - **Native Light / Dark Appearance:** Supports `System`, `Light`, and `Dark` themes with solid macOS surfaces (no washed-out glass blur).
@@ -60,6 +60,10 @@ chmod +x build.sh scripts/create-dmg.sh
 # Build and install directly into /Applications/TokuBar.app
 ./build.sh
 open /Applications/TokuBar.app
+
+# Fast incremental UI watch mode (~0.8s warm reload on save, keeps editor focus)
+./scripts/dev.sh                  # opens Layout tab by default
+./scripts/dev.sh --tab agents     # or layout | agents | appearance | general | about
 
 # Build locally into ./build/TokuBar.app without installing
 ./build.sh --local

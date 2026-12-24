@@ -514,7 +514,7 @@ final class TokenDashboardView: NSView {
     }
 }
 
-private enum ThinkingGlowStyle: Equatable {
+enum ThinkingGlowStyle: Equatable {
     case classic
     case brand(AgentKind)
 }
@@ -804,7 +804,7 @@ private struct ThinkingGlowPalette {
     )
 }
 
-private final class ThinkingGlowBadgeView: NSView {
+final class ThinkingGlowBadgeView: NSView {
     private final class GlowBackdropView: NSView {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }

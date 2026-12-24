@@ -4,6 +4,7 @@ Guidelines for contributors and coding agents working on **TokuBar** (`com.tokub
 
 ## Build & Verification
 
+- Fast incremental UI dev watcher (auto-rebuilds & relaunches on save): `./scripts/dev.sh` (supports `--tab layout|agents|appearance|general|about`, `--focus`, `--clean`, `--once`)
 - Build locally: `./build.sh --local`
 - Build universal binary (`arm64` + `x86_64`): `./build.sh --local --universal`
 - Verify parsers & Touch Bar bridge from CLI: `./build/TokuBar.app/Contents/MacOS/TokuBar --dump`

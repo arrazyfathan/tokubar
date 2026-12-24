@@ -10,13 +10,15 @@ final class MenuPopoverPanel: NSWindow {
     enum Tab: Int, CaseIterable {
         case layout = 0
         case agents = 1
-        case general = 2
-        case about = 3
+        case appearance = 2
+        case general = 3
+        case about = 4
 
         var title: String {
             switch self {
             case .layout: return "Layout"
             case .agents: return "Agents"
+            case .appearance: return "Appearance"
             case .general: return "General"
             case .about: return "About"
             }
@@ -26,8 +28,20 @@ final class MenuPopoverPanel: NSWindow {
             switch self {
             case .layout: return "slider.horizontal.3"
             case .agents: return "sparkles"
+            case .appearance: return "paintbrush"
             case .general: return "gearshape"
             case .about: return "info.circle"
+            }
+        }
+
+        init?(argument: String) {
+            switch argument.lowercased() {
+            case "layout": self = .layout
+            case "agents": self = .agents
+            case "appearance": self = .appearance
+            case "general": self = .general
+            case "about": self = .about
+            default: return nil
             }
         }
     }
@@ -45,7 +59,7 @@ final class MenuPopoverPanel: NSWindow {
     private let bodyContainer = NSView()
     private var activeTab: Tab = .layout
 
-    // Preview (shown on Layout & Agents tabs)
+    // Preview (shown on Layout, Agents & Appearance tabs)
     private let previewWrapper = NSStackView()
     private let previewView = TouchBarPreviewView()
     private let previewCaption = NSTextField(labelWithString: "")
@@ -53,6 +67,7 @@ final class MenuPopoverPanel: NSWindow {
     // Tab views
     private let layoutTabView = NSStackView()
     private let agentsTabView = NSStackView()
+    private let appearanceTabView = NSStackView()
     private let generalTabView = NSStackView()
     private let aboutTabView = NSStackView()
 
@@ -68,9 +83,16 @@ final class MenuPopoverPanel: NSWindow {
     private let agentsListCard = GroupedCardView()
     private let agentsRowsStack = NSStackView()
 
-    // General tab controls
+    // Appearance tab controls
     private let themeControl = NSSegmentedControl(labels: ["System", "Light", "Dark"], trackingMode: .selectOne, target: nil, action: nil)
     private let dynamicBrandGlowSwitch = NSSwitch()
+    private let glowModeSubtitle = NSTextField(labelWithString: "")
+    private let glowSimulateBtn = TactilePillButton(title: "Thinking")
+    private let glowPreviewGallery = ThinkingGlowGalleryView()
+    private var isSimulatingThinkingGlow = true
+    private var selectedGlowPreviewAgent: AgentKind?
+
+    // General tab controls
     private let modeControl = NSSegmentedControl(labels: ["Auto", "Always", "Pill Only"], trackingMode: .selectOne, target: nil, action: nil)
     private let modeCaption = NSTextField(wrappingLabelWithString: "")
     private let menuBarSwitch = NSSwitch()
@@ -221,13 +243,14 @@ final class MenuPopoverPanel: NSWindow {
             bodyStack.bottomAnchor.constraint(lessThanOrEqualTo: bodyContainer.bottomAnchor, constant: -18),
         ])
 
-        // Interactive Realistic Touch Bar Preview (shown cleanly on Layout & Agents)
+        // Interactive Realistic Touch Bar Preview (shown cleanly on Layout, Agents & Appearance)
         previewWrapper.orientation = .vertical
         previewWrapper.alignment = .leading
         previewWrapper.spacing = 6
         previewWrapper.translatesAutoresizingMaskIntoConstraints = false
 
         previewView.onCycleAgent = { [weak self] in
+            self?.selectedGlowPreviewAgent = nil
             self?.onCycleAgent?()
         }
 
@@ -241,16 +264,18 @@ final class MenuPopoverPanel: NSWindow {
 
         setupLayoutTab()
         setupAgentsTab()
+        setupAppearanceTab()
         setupGeneralTab()
         setupAboutTab()
 
         bodyStack.addArrangedSubview(previewWrapper)
         bodyStack.addArrangedSubview(layoutTabView)
         bodyStack.addArrangedSubview(agentsTabView)
+        bodyStack.addArrangedSubview(appearanceTabView)
         bodyStack.addArrangedSubview(generalTabView)
         bodyStack.addArrangedSubview(aboutTabView)
 
-        for v in [previewWrapper, layoutTabView, agentsTabView, generalTabView, aboutTabView] {
+        for v in [previewWrapper, layoutTabView, agentsTabView, appearanceTabView, generalTabView, aboutTabView] {
             v.widthAnchor.constraint(equalTo: bodyStack.widthAnchor).isActive = true
         }
 
@@ -404,15 +429,14 @@ final class MenuPopoverPanel: NSWindow {
         agentsListCard.widthAnchor.constraint(equalTo: agentsTabView.widthAnchor).isActive = true
     }
 
-    // MARK: - Tab 3: General
+    // MARK: - Tab 3: Appearance
 
-    private func setupGeneralTab() {
-        generalTabView.orientation = .vertical
-        generalTabView.alignment = .leading
-        generalTabView.spacing = 16
-        generalTabView.translatesAutoresizingMaskIntoConstraints = false
+    private func setupAppearanceTab() {
+        appearanceTabView.orientation = .vertical
+        appearanceTabView.alignment = .leading
+        appearanceTabView.spacing = 16
+        appearanceTabView.translatesAutoresizingMaskIntoConstraints = false
 
-        // Appearance card
         let appearanceGroup = NSStackView()
         appearanceGroup.orientation = .vertical
         appearanceGroup.alignment = .leading
@@ -437,6 +461,71 @@ final class MenuPopoverPanel: NSWindow {
         appearanceGroup.addArrangedSubview(appearanceTitle)
         appearanceGroup.addArrangedSubview(appearanceCard)
         appearanceCard.widthAnchor.constraint(equalTo: appearanceGroup.widthAnchor).isActive = true
+
+        appearanceTabView.addArrangedSubview(appearanceGroup)
+        appearanceGroup.widthAnchor.constraint(equalTo: appearanceTabView.widthAnchor).isActive = true
+
+        // Thinking glow live preview gallery
+        let glowGroup = NSStackView()
+        glowGroup.orientation = .vertical
+        glowGroup.alignment = .leading
+        glowGroup.spacing = 6
+        glowGroup.translatesAutoresizingMaskIntoConstraints = false
+
+        let glowHeaderRow = NSStackView()
+        glowHeaderRow.orientation = .horizontal
+        glowHeaderRow.alignment = .centerY
+        glowHeaderRow.spacing = 6
+        glowHeaderRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let glowTitle = makeGroupTitle("Thinking glow preview")
+
+        glowModeSubtitle.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+        glowModeSubtitle.textColor = .tertiaryLabelColor
+
+        let glowSpacer = NSView()
+        glowSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        glowSimulateBtn.onPress = { [weak self] in
+            guard let self = self else { return }
+            self.isSimulatingThinkingGlow.toggle()
+            self.syncGlowPreview(windowVisible: self.isVisible)
+            self.refreshPreview(animated: false)
+        }
+
+        glowHeaderRow.addArrangedSubview(glowTitle)
+        glowHeaderRow.addArrangedSubview(glowModeSubtitle)
+        glowHeaderRow.addArrangedSubview(glowSpacer)
+        glowHeaderRow.addArrangedSubview(glowSimulateBtn)
+
+        glowPreviewGallery.onSelectAgent = { [weak self] kind in
+            guard let self = self else { return }
+            self.selectedGlowPreviewAgent = kind
+            self.glowPreviewGallery.setSelectedAgent(kind)
+            self.refreshPreview(animated: false)
+        }
+
+        let glowFootnote = NSTextField(labelWithString: "Click any agent to preview its thinking glow on the Touch Bar above.")
+        glowFootnote.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+        glowFootnote.textColor = .tertiaryLabelColor
+
+        glowGroup.addArrangedSubview(glowHeaderRow)
+        glowGroup.addArrangedSubview(glowPreviewGallery)
+        glowGroup.addArrangedSubview(glowFootnote)
+        glowHeaderRow.widthAnchor.constraint(equalTo: glowGroup.widthAnchor).isActive = true
+        glowPreviewGallery.widthAnchor.constraint(equalTo: glowGroup.widthAnchor).isActive = true
+
+        appearanceTabView.addArrangedSubview(glowGroup)
+        glowGroup.widthAnchor.constraint(equalTo: appearanceTabView.widthAnchor).isActive = true
+    }
+
+    // MARK: - Tab 4: General
+
+    private func setupGeneralTab() {
+        generalTabView.orientation = .vertical
+        generalTabView.alignment = .leading
+        generalTabView.spacing = 16
+        generalTabView.translatesAutoresizingMaskIntoConstraints = false
 
         // Touch Bar Display card
         let displayGroup = NSStackView()
@@ -505,16 +594,14 @@ final class MenuPopoverPanel: NSWindow {
         footerRow.addArrangedSubview(fSpacer)
         footerRow.addArrangedSubview(quitBtn)
 
-        generalTabView.addArrangedSubview(appearanceGroup)
         generalTabView.addArrangedSubview(displayGroup)
         generalTabView.addArrangedSubview(footerRow)
 
-        appearanceGroup.widthAnchor.constraint(equalTo: generalTabView.widthAnchor).isActive = true
         displayGroup.widthAnchor.constraint(equalTo: generalTabView.widthAnchor).isActive = true
         footerRow.widthAnchor.constraint(equalTo: generalTabView.widthAnchor).isActive = true
     }
 
-    // MARK: - Tab 4: About
+    // MARK: - Tab 5: About
 
     private func setupAboutTab() {
         aboutTabView.orientation = .vertical
@@ -919,9 +1006,11 @@ final class MenuPopoverPanel: NSWindow {
         setFrameOrigin(NSPoint(x: round(x), y: round(y)))
         if isMiniaturized { deminiaturize(nil) }
         animateEntrance(fromTopEdge: true)
+        syncGlowPreview(windowVisible: true)
+        refreshPreview(animated: false)
     }
 
-    func showCentered(initialTab: Tab = .layout) {
+    func showCentered(initialTab: Tab = .layout, stealFocus: Bool = true) {
         applyTheme()
         switchTab(initialTab, animated: false)
         setContentSize(windowSize)
@@ -930,16 +1019,38 @@ final class MenuPopoverPanel: NSWindow {
         let x = screenFrame.midX - (frame.width / 2.0)
         let y = screenFrame.midY - (frame.height / 2.0) + 16
         setFrameOrigin(NSPoint(x: round(x), y: round(y)))
-        NSApp.activate(ignoringOtherApps: true)
+        if stealFocus {
+            NSApp.activate(ignoringOtherApps: true)
+        }
         if isMiniaturized { deminiaturize(nil) }
-        animateEntrance(fromTopEdge: false)
+        animateEntrance(fromTopEdge: false, stealFocus: stealFocus)
+        syncGlowPreview(windowVisible: true)
+        refreshPreview(animated: false)
+    }
+
+    override func orderOut(_ sender: Any?) {
+        super.orderOut(sender)
+        syncGlowPreview(windowVisible: false)
+    }
+
+    override func close() {
+        super.close()
+        syncGlowPreview(windowVisible: false)
     }
 
     /// Subtle origin-aware entrance (`160ms` strong ease-out). Never starts at scale(0).
-    private func animateEntrance(fromTopEdge: Bool) {
+    private func animateEntrance(fromTopEdge: Bool, stealFocus: Bool = true) {
+        let presentWindow = {
+            if stealFocus {
+                self.makeKeyAndOrderFront(nil)
+            } else {
+                self.orderFrontRegardless()
+            }
+        }
+
         if Motion.reduceMotion || isVisible {
             alphaValue = 1.0
-            makeKeyAndOrderFront(nil)
+            presentWindow()
             return
         }
 
@@ -947,7 +1058,7 @@ final class MenuPopoverPanel: NSWindow {
         let startY = fromTopEdge ? (targetFrame.origin.y + 6) : (targetFrame.origin.y - 6)
         setFrameOrigin(NSPoint(x: targetFrame.origin.x, y: startY))
         alphaValue = 0.0
-        makeKeyAndOrderFront(nil)
+        presentWindow()
 
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.16
@@ -988,7 +1099,86 @@ final class MenuPopoverPanel: NSWindow {
 
     private func refreshPreview(animated: Bool) {
         let runningCount = lastSnapshots.filter(\.isRunning).count
-        previewView.update(snapshot: lastPrimary, activeCount: runningCount, animated: animated)
+        let effectiveSnapshot: AgentSessionSnapshot?
+        if activeTab == .appearance {
+            let base: AgentSessionSnapshot
+            if let chosen = selectedGlowPreviewAgent,
+               let match = lastSnapshots.first(where: { $0.agent == chosen }) {
+                base = match
+            } else if let chosen = selectedGlowPreviewAgent {
+                base = makePreviewSnapshot(for: chosen)
+            } else if let primary = lastPrimary {
+                base = primary
+            } else {
+                base = makePreviewSnapshot(for: .antigravity)
+            }
+            effectiveSnapshot = AgentSessionSnapshot(
+                agent: base.agent,
+                sessionId: base.sessionId,
+                title: base.title,
+                model: base.model,
+                effort: base.effort,
+                cwd: base.cwd,
+                usage: base.usage,
+                isRunning: isSimulatingThinkingGlow ? true : base.isRunning,
+                isThinking: isSimulatingThinkingGlow,
+                isInRex: base.isInRex,
+                lastUpdated: base.lastUpdated,
+                sourcePath: base.sourcePath
+            )
+        } else {
+            effectiveSnapshot = lastPrimary
+        }
+        previewView.update(snapshot: effectiveSnapshot, activeCount: max(runningCount, activeTab == .appearance ? 1 : 0), animated: animated)
+    }
+
+    private func makePreviewSnapshot(for agent: AgentKind) -> AgentSessionSnapshot {
+        let sampleModel: String
+        switch agent {
+        case .antigravity: sampleModel = "Gemini Neon"
+        case .claude: sampleModel = "Claude Sonnet 4"
+        case .codex: sampleModel = "GPT-6.3 Astra"
+        case .opencode: sampleModel = "DeepSeek V4.1"
+        case .commandcode: sampleModel = "Claude Sonnet 4"
+        }
+        return AgentSessionSnapshot(
+            agent: agent,
+            sessionId: "preview-\(agent.rawValue)",
+            title: agent.displayName,
+            model: sampleModel,
+            effort: "High",
+            cwd: nil,
+            usage: TokenUsage(
+                inputTokens: 48_200,
+                outputTokens: 6_400,
+                cacheReadTokens: 120_000,
+                cacheWriteTokens: 0,
+                reasoningTokens: 0,
+                lastContextTokens: 64_000,
+                contextWindow: 200_000,
+                costUsd: 0.14,
+                rateLimitPrimaryPercent: 72,
+                rateLimitSecondaryPercent: 84
+            ),
+            isRunning: true,
+            isThinking: isSimulatingThinkingGlow,
+            isInRex: false,
+            lastUpdated: Date(),
+            sourcePath: ""
+        )
+    }
+
+    private func syncGlowPreview(windowVisible: Bool) {
+        let dynamic = Preferences.shared.dynamicBrandGlow
+        glowModeSubtitle.stringValue = dynamic ? "Brand colors" : "Classic cobalt-cyan"
+        glowSimulateBtn.title = isSimulatingThinkingGlow ? "Thinking" : "Idle"
+        glowSimulateBtn.setActive(isSimulatingThinkingGlow)
+
+        let activeSelected = selectedGlowPreviewAgent ?? lastPrimary?.agent
+        glowPreviewGallery.setSelectedAgent(activeSelected)
+
+        let shouldAnimate = windowVisible && (activeTab == .appearance) && isSimulatingThinkingGlow
+        glowPreviewGallery.update(dynamicBrandGlow: dynamic, thinking: shouldAnimate)
     }
 
     private func rebuildAgentRows(snapshots: [AgentSessionSnapshot], primary: AgentSessionSnapshot?) {
@@ -1068,6 +1258,7 @@ final class MenuPopoverPanel: NSWindow {
         hideCloseButtonSwitch.state = prefs.hideTouchBarCloseButton ? .on : .off
         dynamicBrandGlowSwitch.state = prefs.dynamicBrandGlow ? .on : .off
         rexIdleSwitch.state = prefs.showInRexWhenIdle ? .on : .off
+        syncGlowPreview(windowVisible: isVisible)
     }
 
     // MARK: - Actions
@@ -1076,18 +1267,23 @@ final class MenuPopoverPanel: NSWindow {
         activeTab = tab
         tabBar.select(tab: tab)
 
-        let showPreview = (tab == .layout || tab == .agents)
+        let showPreview = (tab == .layout || tab == .agents || tab == .appearance)
         previewWrapper.isHidden = !showPreview
         layoutTabView.isHidden = (tab != .layout)
         agentsTabView.isHidden = (tab != .agents)
+        appearanceTabView.isHidden = (tab != .appearance)
         generalTabView.isHidden = (tab != .general)
         aboutTabView.isHidden = (tab != .about)
+
+        syncGlowPreview(windowVisible: isVisible)
+        refreshPreview(animated: false)
 
         if animated && isVisible && !Motion.reduceMotion {
             let activeView: NSView = {
                 switch tab {
                 case .layout: return layoutTabView
                 case .agents: return agentsTabView
+                case .appearance: return appearanceTabView
                 case .general: return generalTabView
                 case .about: return aboutTabView
                 }
@@ -1159,6 +1355,7 @@ final class MenuPopoverPanel: NSWindow {
 
     @objc private func dynamicBrandGlowSwitchChanged() {
         Preferences.shared.dynamicBrandGlow = (dynamicBrandGlowSwitch.state == .on)
+        syncGlowPreview(windowVisible: isVisible)
         refreshPreview(animated: false)
         onPreferencesChanged?()
     }
@@ -1306,8 +1503,8 @@ private final class TabPillButton: NSView {
         NSLayoutConstraint.activate([
             badgeDot.widthAnchor.constraint(equalToConstant: 5),
             badgeDot.heightAnchor.constraint(equalToConstant: 5),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 5),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5),
         ])
@@ -1989,4 +2186,223 @@ private final class TactileIconButton: NSView {
 
     override func mouseDown(with event: NSEvent) { Motion.animatePress(on: layer, pressed: true, scale: 0.94) }
     override func mouseUp(with event: NSEvent) { Motion.animatePress(on: layer, pressed: false) }
+}
+
+// MARK: - Appearance Thinking Glow Preview Gallery
+
+private final class ThinkingGlowGalleryView: NSView {
+    var onSelectAgent: ((AgentKind) -> Void)?
+
+    private let sheenLayer = CAGradientLayer()
+    private var pills: [AgentKind: ThinkingGlowSamplePill] = [:]
+
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+        layer?.cornerRadius = 10
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        layer?.backgroundColor = NSColor(calibratedRed: 0.032, green: 0.032, blue: 0.040, alpha: 1.0).cgColor
+        layer?.borderWidth = 1.0
+
+        sheenLayer.colors = [
+            NSColor(white: 1.0, alpha: 0.055).cgColor,
+            NSColor(white: 1.0, alpha: 0.012).cgColor,
+            NSColor(white: 1.0, alpha: 0.0).cgColor,
+        ]
+        sheenLayer.locations = [0.0, 0.38, 1.0]
+        sheenLayer.startPoint = CGPoint(x: 0.5, y: 1.0)
+        sheenLayer.endPoint = CGPoint(x: 0.5, y: 0.0)
+        layer?.addSublayer(sheenLayer)
+
+        let topAgents: [AgentKind] = [.antigravity, .claude, .codex]
+        let bottomAgents: [AgentKind] = [.opencode, .commandcode]
+
+        let row1 = makeRow(for: topAgents)
+        let row2 = makeRow(for: bottomAgents)
+
+        let container = NSStackView(views: [row1, row2])
+        container.orientation = .vertical
+        container.alignment = .centerX
+        container.spacing = 16
+        container.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(container)
+
+        NSLayoutConstraint.activate([
+            container.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
+            container.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -16),
+            container.centerXAnchor.constraint(equalTo: centerXAnchor),
+            container.topAnchor.constraint(equalTo: topAnchor, constant: 18),
+            container.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -18),
+        ])
+
+        updateBorderColor()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    private func makeRow(for agents: [AgentKind]) -> NSStackView {
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 14
+        row.translatesAutoresizingMaskIntoConstraints = false
+        for agent in agents {
+            let pill = ThinkingGlowSamplePill(agent: agent)
+            pill.onPress = { [weak self] in
+                self?.onSelectAgent?(agent)
+            }
+            pills[agent] = pill
+            row.addArrangedSubview(pill)
+        }
+        return row
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        sheenLayer.frame = bounds
+        CATransaction.commit()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateBorderColor()
+    }
+
+    private func updateBorderColor() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            layer?.borderColor = (isDark
+                ? NSColor(white: 1.0, alpha: 0.09)
+                : NSColor(white: 0.0, alpha: 0.16)).cgColor
+        }
+    }
+
+    func update(dynamicBrandGlow: Bool, thinking: Bool) {
+        for (agent, pill) in pills {
+            pill.setStyle(dynamicBrandGlow ? .brand(agent) : .classic)
+            pill.setThinking(thinking)
+        }
+    }
+
+    func setSelectedAgent(_ selected: AgentKind?) {
+        for (agent, pill) in pills {
+            pill.setSelected(agent == selected)
+        }
+    }
+}
+
+private final class ThinkingGlowSamplePill: NSView {
+    var onPress: (() -> Void)?
+
+    private let badgeView = ThinkingGlowBadgeView(frame: .zero)
+    private let iconView = NSImageView()
+    private let label = NSTextField(labelWithString: "")
+    private let selectedDot = NSView()
+    private var trackingArea: NSTrackingArea?
+    private var isHovered = false
+    private var isSelected = false
+
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    init(agent: AgentKind) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        translatesAutoresizingMaskIntoConstraints = false
+
+        badgeView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(badgeView)
+
+        iconView.image = agent.brandIcon(pointSize: 13, forLightBackground: false)
+        iconView.imageScaling = .scaleProportionallyDown
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+
+        label.stringValue = agent.displayName
+        label.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        label.textColor = .white
+        label.translatesAutoresizingMaskIntoConstraints = false
+
+        selectedDot.wantsLayer = true
+        selectedDot.layer?.cornerRadius = 2.5
+        selectedDot.layer?.backgroundColor = NSColor(calibratedRed: 0.25, green: 0.88, blue: 0.50, alpha: 1.0).cgColor
+        selectedDot.isHidden = true
+        selectedDot.translatesAutoresizingMaskIntoConstraints = false
+
+        let contentStack = NSStackView(views: [selectedDot, iconView, label])
+        contentStack.orientation = .horizontal
+        contentStack.alignment = .centerY
+        contentStack.spacing = 5
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        badgeView.addSubview(contentStack)
+
+        NSLayoutConstraint.activate([
+            selectedDot.widthAnchor.constraint(equalToConstant: 5),
+            selectedDot.heightAnchor.constraint(equalToConstant: 5),
+            iconView.widthAnchor.constraint(equalToConstant: 13),
+            iconView.heightAnchor.constraint(equalToConstant: 13),
+            contentStack.leadingAnchor.constraint(equalTo: badgeView.leadingAnchor, constant: 10),
+            contentStack.trailingAnchor.constraint(equalTo: badgeView.trailingAnchor, constant: -10),
+            contentStack.centerYAnchor.constraint(equalTo: badgeView.centerYAnchor),
+            badgeView.heightAnchor.constraint(equalToConstant: 26),
+            badgeView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            badgeView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            badgeView.topAnchor.constraint(equalTo: topAnchor),
+            badgeView.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    func setStyle(_ style: ThinkingGlowStyle) {
+        badgeView.setStyle(style)
+    }
+
+    func setThinking(_ active: Bool) {
+        badgeView.setThinking(active)
+    }
+
+    func setSelected(_ selected: Bool) {
+        isSelected = selected
+        selectedDot.isHidden = !selected
+        refreshVisualState()
+    }
+
+    private func refreshVisualState() {
+        label.textColor = (isSelected || isHovered) ? .white : NSColor(white: 0.90, alpha: 1.0)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let ta = trackingArea { removeTrackingArea(ta) }
+        let ta = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(ta)
+        trackingArea = ta
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        refreshVisualState()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        refreshVisualState()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        Motion.animatePress(on: layer, pressed: true, scale: 0.96)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        Motion.animatePress(on: layer, pressed: false)
+        if bounds.contains(convert(event.locationInWindow, from: nil)) {
+            onPress?()
+        }
+    }
 }

@@ -62,10 +62,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Open the dedicated TokuBar settings/layout window on launch (unless started with --background)
         if !CommandLine.arguments.contains("--background") {
+            let initialTab = initialTabFromArguments()
+            let stealFocus = !CommandLine.arguments.contains("--no-focus")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-                self?.openDedicatedWindow()
+                self?.openDedicatedWindow(initialTab: initialTab, stealFocus: stealFocus)
             }
         }
+    }
+
+    private func initialTabFromArguments() -> MenuPopoverPanel.Tab {
+        let args = CommandLine.arguments
+        for (idx, arg) in args.enumerated() {
+            if arg == "--tab", idx + 1 < args.count,
+               let tab = MenuPopoverPanel.Tab(argument: args[idx + 1]) {
+                return tab
+            }
+            if arg.hasPrefix("--tab="),
+               let tab = MenuPopoverPanel.Tab(argument: String(arg.dropFirst("--tab=".count))) {
+                return tab
+            }
+        }
+        return .layout
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -163,10 +180,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         schedulePoll()
     }
 
-    private func openDedicatedWindow() {
+    private func openDedicatedWindow(
+        initialTab: MenuPopoverPanel.Tab = .layout,
+        stealFocus: Bool = true
+    ) {
         removeOutsideClickMonitor()
         syncPopoverUI()
-        popoverPanel.showCentered(initialTab: .layout)
+        popoverPanel.showCentered(initialTab: initialTab, stealFocus: stealFocus)
         schedulePoll()
     }
 
