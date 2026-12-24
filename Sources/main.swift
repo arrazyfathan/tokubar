@@ -27,7 +27,7 @@ if CommandLine.arguments.contains("--dump") {
         var rl = ""
         if let p = s.usage.rateLimitPrimaryPercent { rl += " 5h=\(Int(p.rounded()))%" }
         if let w = s.usage.rateLimitSecondaryPercent { rl += " 7d=\(Int(w.rounded()))%" }
-        print("[\(s.agent.shortName)] running=\(s.isRunning) inRex=\(s.isInRex) model=\"\(s.formattedModel)\" in=\(TokenUsage.formatCount(s.usage.inputTokens)) out=\(TokenUsage.formatCount(s.usage.outputTokens)) cache=\(TokenUsage.formatCount(s.usage.cacheReadTokens)) tot=\(TokenUsage.formatCount(s.usage.totalTokens)) ctx=\(pct)\(rl) cost=\(cost) updated=\(df.string(from: s.lastUpdated))")
+        print("[\(s.agent.shortName)] running=\(s.isRunning) thinking=\(s.isThinking) inRex=\(s.isInRex) model=\"\(s.formattedModel)\" in=\(TokenUsage.formatCount(s.usage.inputTokens)) out=\(TokenUsage.formatCount(s.usage.outputTokens)) cache=\(TokenUsage.formatCount(s.usage.cacheReadTokens)) tot=\(TokenUsage.formatCount(s.usage.totalTokens)) ctx=\(pct)\(rl) cost=\(cost) updated=\(df.string(from: s.lastUpdated))")
     }
     exit(0)
 }

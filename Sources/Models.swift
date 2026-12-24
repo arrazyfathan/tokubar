@@ -375,6 +375,7 @@ struct AgentSessionSnapshot: Equatable {
     let cwd: String?
     let usage: TokenUsage
     let isRunning: Bool
+    let isThinking: Bool
     let isInRex: Bool
     let lastUpdated: Date
     let sourcePath: String

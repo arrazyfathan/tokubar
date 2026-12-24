@@ -85,8 +85,9 @@ final class AgentUsageReader {
         var usage = TokenUsage()
         var model = ""
         let convID = file.url.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().lastPathComponent
+        let lines = content.split(separator: "\n", omittingEmptySubsequences: true)
 
-        for line in content.split(separator: "\n", omittingEmptySubsequences: true) {
+        for line in lines {
             guard line.contains("\"PLANNER_RESPONSE\""),
                   let lineData = line.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
@@ -108,6 +109,9 @@ final class AgentUsageReader {
             }
         }
 
+        let logIndicatesThinking = Self.detectAntigravityThinking(lastLine: lines.last)
+        let isThinking = isRunning && logIndicatesThinking && Date().timeIntervalSince(file.mtime) < 300
+
         usage.contextWindow = inferContextWindow(model: model, defaultWindow: 1_000_000)
 
         let baseSnap = AgentSessionSnapshot(
@@ -119,6 +123,7 @@ final class AgentUsageReader {
             cwd: nil,
             usage: usage,
             isRunning: isRunning,
+            isThinking: isThinking,
             isInRex: isInRex,
             lastUpdated: file.mtime,
             sourcePath: file.url.path
@@ -178,6 +183,7 @@ final class AgentUsageReader {
             cwd: snap.cwd,
             usage: usage,
             isRunning: snap.isRunning,
+            isThinking: snap.isThinking,
             isInRex: snap.isInRex,
             lastUpdated: snap.lastUpdated,
             sourcePath: snap.sourcePath
@@ -331,15 +337,38 @@ final class AgentUsageReader {
         var model = ""
         var cwd: String?
         var sessionId = file.url.deletingPathExtension().lastPathComponent
+        var logIndicatesThinking = false
 
         for line in content.split(separator: "\n", omittingEmptySubsequences: true) {
-            guard line.contains("\"usage\""),
+            let needsState = line.contains("\"usage\"") ||
+                line.contains("\"api-request\"") ||
+                line.contains("\"last-prompt\"") ||
+                line.contains("\"cost-state\"") ||
+                line.contains("\"type\":\"user\"") ||
+                line.contains("\"type\": \"user\"") ||
+                line.contains("\"type\":\"result\"")
+            guard needsState,
                   let lineData = line.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
                 continue
             }
             if let sid = obj["sessionId"] as? String, !sid.isEmpty { sessionId = sid }
             if let dir = obj["cwd"] as? String, !dir.isEmpty { cwd = dir }
+
+            let entryType = (obj["type"] as? String ?? "").lowercased()
+            switch entryType {
+            case "user", "api-request":
+                logIndicatesThinking = true
+            case "last-prompt", "cost-state", "result":
+                logIndicatesThinking = false
+            case "assistant":
+                if let msg = obj["message"] as? [String: Any] {
+                    let stopReason = (msg["stop_reason"] as? String ?? "").lowercased()
+                    logIndicatesThinking = stopReason.isEmpty || stopReason == "tool_use"
+                }
+            default:
+                break
+            }
 
             guard let msg = obj["message"] as? [String: Any],
                   let usageObj = msg["usage"] as? [String: Any] else {
@@ -378,6 +407,8 @@ final class AgentUsageReader {
         }
         usage.contextWindow = inferContextWindow(model: model, defaultWindow: 200_000)
 
+        let isThinking = isRunning && logIndicatesThinking && Date().timeIntervalSince(file.mtime) < 300
+
         return AgentSessionSnapshot(
             agent: .claude,
             sessionId: sessionId,
@@ -387,6 +418,7 @@ final class AgentUsageReader {
             cwd: cwd,
             usage: usage,
             isRunning: isRunning,
+            isThinking: isThinking,
             isInRex: isInRex,
             lastUpdated: file.mtime,
             sourcePath: file.url.path
@@ -455,9 +487,19 @@ final class AgentUsageReader {
         var effort: String?
         var cwd: String?
         var sessionId = file.url.deletingPathExtension().lastPathComponent
+        var logIndicatesThinking = false
 
         for line in content.split(separator: "\n", omittingEmptySubsequences: true) {
-            let needsParse = line.contains("\"token_count\"") || line.contains("\"turn_context\"") || line.contains("\"session_meta\"")
+            let needsParse = line.contains("\"token_count\"") ||
+                line.contains("\"turn_context\"") ||
+                line.contains("\"session_meta\"") ||
+                line.contains("\"task_started\"") ||
+                line.contains("\"task_complete\"") ||
+                line.contains("\"turn_aborted\"") ||
+                line.contains("\"user_message\"") ||
+                line.contains("\"agent_reasoning\"") ||
+                line.contains("\"function_call\"") ||
+                line.contains("\"custom_tool_call\"")
             guard needsParse,
                   let lineData = line.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
@@ -474,8 +516,23 @@ final class AgentUsageReader {
                 if let m = payload["model"] as? String, !m.isEmpty { model = m }
                 if let e = payload["effort"] as? String, !e.isEmpty { effort = e }
                 if let dir = payload["cwd"] as? String, !dir.isEmpty { cwd = dir }
+            case "response_item":
+                let pType = payload["type"] as? String ?? ""
+                if pType == "function_call" || pType == "function_call_output" || pType == "custom_tool_call" || pType == "custom_tool_call_output" || pType == "reasoning" {
+                    logIndicatesThinking = true
+                }
             case "event_msg":
-                guard payload["type"] as? String == "token_count" else { continue }
+                let pType = payload["type"] as? String ?? ""
+                if pType == "task_complete" || pType == "turn_aborted" {
+                    logIndicatesThinking = false
+                    continue
+                }
+                if pType == "task_started" || pType == "user_message" || pType == "agent_reasoning" || pType == "agent_reasoning_delta" {
+                    logIndicatesThinking = true
+                    continue
+                }
+                guard pType == "token_count" else { continue }
+                logIndicatesThinking = true
                 if let info = payload["info"] as? [String: Any] {
                     if let total = info["total_token_usage"] as? [String: Any] {
                         let rawInput = total["input_tokens"] as? Int ?? 0
@@ -517,6 +574,8 @@ final class AgentUsageReader {
             usage.contextWindow = inferContextWindow(model: model, defaultWindow: 258_400)
         }
 
+        let isThinking = isRunning && logIndicatesThinking && Date().timeIntervalSince(file.mtime) < 300
+
         return AgentSessionSnapshot(
             agent: .codex,
             sessionId: sessionId,
@@ -526,6 +585,7 @@ final class AgentUsageReader {
             cwd: cwd,
             usage: usage,
             isRunning: isRunning,
+            isThinking: isThinking,
             isInRex: isInRex,
             lastUpdated: file.mtime,
             sourcePath: file.url.path
@@ -617,8 +677,31 @@ final class AgentUsageReader {
             }
         }
 
+        // Also inspect the latest message row for thinking state
+        var logIndicatesThinking = false
+        let latestMsgSQL = "SELECT data FROM message WHERE session_id = ? ORDER BY time_updated DESC LIMIT 1;"
+        var latestStmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, latestMsgSQL, -1, &latestStmt, nil) == SQLITE_OK, let latestStmt = latestStmt {
+            defer { sqlite3_finalize(latestStmt) }
+            sqlite3_bind_text(latestStmt, 1, (sessionId as NSString).utf8String, -1, nil)
+            if sqlite3_step(latestStmt) == SQLITE_ROW,
+               let jsonStr = sqliteText(latestStmt, 0),
+               let jsonData = jsonStr.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] {
+                let role = (obj["role"] as? String ?? "").lowercased()
+                if role == "user" {
+                    logIndicatesThinking = true
+                } else if role == "assistant" {
+                    let timeObj = obj["time"] as? [String: Any]
+                    let completed = timeObj?["completed"]
+                    logIndicatesThinking = (completed == nil || completed is NSNull)
+                }
+            }
+        }
+
         usage.contextWindow = inferContextWindow(model: model, defaultWindow: 128_000)
         let isRunning = presence.runningAgents.contains(.opencode) || Date().timeIntervalSince(updatedDate) < 15
+        let isThinking = isRunning && logIndicatesThinking && Date().timeIntervalSince(updatedDate) < 300
         let isInRex = presence.agentsInRex.contains(.opencode)
 
         return AgentSessionSnapshot(
@@ -630,6 +713,7 @@ final class AgentUsageReader {
             cwd: directory,
             usage: usage,
             isRunning: isRunning,
+            isThinking: isThinking,
             isInRex: isInRex,
             lastUpdated: updatedDate,
             sourcePath: dbURL.path
@@ -692,11 +776,28 @@ final class AgentUsageReader {
             title = metaTitle
         }
 
+        var logIndicatesThinking = false
+
         for line in content.split(separator: "\n", omittingEmptySubsequences: true) {
-            guard line.contains("\"usage\""),
+            let needsState = line.contains("\"usage\"") || line.contains("\"type\":\"message\"") || line.contains("\"type\": \"message\"")
+            guard needsState,
                   let lineData = line.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
-                  let usageObj = obj["usage"] as? [String: Any] else {
+                  let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
+                continue
+            }
+
+            if (obj["type"] as? String) == "message",
+               let msg = obj["message"] as? [String: Any] {
+                let role = (msg["role"] as? String ?? "").lowercased()
+                if role == "user" || role == "tool" || role == "toolresult" {
+                    logIndicatesThinking = true
+                } else if role == "assistant" {
+                    let stopReason = ((msg["stopReason"] as? String) ?? (msg["stop_reason"] as? String) ?? "").lowercased()
+                    logIndicatesThinking = (stopReason == "tooluse" || stopReason == "tool_use")
+                }
+            }
+
+            guard let usageObj = obj["usage"] as? [String: Any] else {
                 continue
             }
             if let m = obj["model"] as? String, !m.isEmpty {
@@ -726,6 +827,8 @@ final class AgentUsageReader {
 
         usage.contextWindow = inferContextWindow(model: model, defaultWindow: 128_000)
 
+        let isThinking = isRunning && logIndicatesThinking && Date().timeIntervalSince(file.mtime) < 300
+
         return AgentSessionSnapshot(
             agent: .commandcode,
             sessionId: sessionId,
@@ -735,6 +838,7 @@ final class AgentUsageReader {
             cwd: nil,
             usage: usage,
             isRunning: isRunning,
+            isThinking: isThinking,
             isInRex: isInRex,
             lastUpdated: file.mtime,
             sourcePath: file.url.path
@@ -794,8 +898,30 @@ final class AgentUsageReader {
         return (mtime, size)
     }
 
+    private static func detectAntigravityThinking(lastLine: Substring?) -> Bool {
+        guard let lastLine = lastLine,
+              let data = lastLine.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return false
+        }
+        let type = (obj["type"] as? String ?? "").uppercased()
+        let status = (obj["status"] as? String ?? "").uppercased()
+        if status == "RUNNING" || status == "PENDING" || status == "IN_PROGRESS" {
+            return true
+        }
+        if type == "PLANNER_RESPONSE" {
+            let toolCalls = obj["tool_calls"] as? [[String: Any]]
+            return toolCalls?.isEmpty == false
+        }
+        if type == "USER_INPUT" || type == "GENERIC" || type == "SYSTEM_MESSAGE" {
+            return status != "CANCELLED" && status != "CANCELED" && status != "ERROR"
+        }
+        return false
+    }
+
     private func withLiveFlags(_ s: AgentSessionSnapshot, isRunning: Bool, isInRex: Bool) -> AgentSessionSnapshot {
-        AgentSessionSnapshot(
+        let liveThinking = isRunning && s.isThinking && Date().timeIntervalSince(s.lastUpdated) < 300
+        return AgentSessionSnapshot(
             agent: s.agent,
             sessionId: s.sessionId,
             title: s.title,
@@ -804,6 +930,7 @@ final class AgentUsageReader {
             cwd: s.cwd,
             usage: s.usage,
             isRunning: isRunning,
+            isThinking: liveThinking,
             isInRex: isInRex,
             lastUpdated: s.lastUpdated,
             sourcePath: s.sourcePath
