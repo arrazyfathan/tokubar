@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import SQLite3
 
@@ -22,7 +23,11 @@ final class AgentUsageReader {
     private var agyQuotaFetching = false
     private let agyQuotaLock = NSLock()
     private let fm = FileManager.default
-    private let home = FileManager.default.homeDirectoryForCurrentUser
+    private let home: URL
+
+    init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+        self.home = home
+    }
 
     func readAll(presence: RuntimeAgentPresence) -> [AgentSessionSnapshot] {
         var snapshots: [AgentSessionSnapshot] = []
@@ -40,6 +45,25 @@ final class AgentUsageReader {
             return lhs.lastUpdated > rhs.lastUpdated
         }
         return snapshots
+    }
+
+    /// Additional live-state directories/files beyond session transcripts that should trigger fast refreshes.
+    func extraWatchPaths() -> [String] {
+        var paths: [String] = []
+        let commandCodeRegistry = home.appendingPathComponent(".commandcode/session-messages").path
+        if fm.fileExists(atPath: commandCodeRegistry) {
+            paths.append(commandCodeRegistry)
+        } else {
+            let commandCodeRoot = home.appendingPathComponent(".commandcode").path
+            if fm.fileExists(atPath: commandCodeRoot) {
+                paths.append(commandCodeRoot)
+            }
+        }
+        let openCodeDir = home.appendingPathComponent(".local/share/opencode").path
+        if fm.fileExists(atPath: openCodeDir) {
+            paths.append(openCodeDir)
+        }
+        return paths
     }
 
     // MARK: - 1. Antigravity (CLI & Desktop)
@@ -607,6 +631,133 @@ final class AgentUsageReader {
         defer { sqlite3_close(db) }
         sqlite3_busy_timeout(db, 100)
 
+        let v2Columns = sqliteTableColumns(db: db, table: "session_v2")
+        if !v2Columns.isEmpty,
+           let v2Snap = readOpenCodeV2(db: db, columns: v2Columns, presence: presence, dbURL: dbURL) {
+            return v2Snap
+        }
+
+        return readOpenCodeV1(db: db, presence: presence, dbURL: dbURL)
+    }
+
+    private func readOpenCodeV2(
+        db: OpaquePointer,
+        columns: Set<String>,
+        presence: RuntimeAgentPresence,
+        dbURL: URL
+    ) -> AgentSessionSnapshot? {
+        let hasArchived = columns.contains("time_archived")
+        let hasParent = columns.contains("parent_id")
+        let archivedFilter = hasArchived ? "AND time_archived IS NULL" : ""
+        let parentFilter = hasParent ? "AND parent_id IS NULL" : ""
+
+        let sql = """
+        SELECT id, title, directory, model,
+               tokens_input, tokens_output, tokens_reasoning,
+               tokens_cache_read, tokens_cache_write, cost,
+               time_updated
+        FROM session_v2
+        WHERE (tokens_input + tokens_output + tokens_cache_read) > 0
+          \(parentFilter)
+          \(archivedFilter)
+        ORDER BY time_updated DESC
+        LIMIT 1;
+        """
+
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt = stmt else {
+            return nil
+        }
+        defer { sqlite3_finalize(stmt) }
+
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+
+        let sessionId = sqliteText(stmt, 0) ?? "opencode"
+        let title = sqliteText(stmt, 1).flatMap { $0.isEmpty ? nil : $0 } ?? "OpenCode"
+        let directory = sqliteText(stmt, 2)
+        let rawModel = sqliteText(stmt, 3) ?? ""
+
+        var usage = TokenUsage()
+        usage.inputTokens = Int(sqlite3_column_int64(stmt, 4))
+        usage.outputTokens = Int(sqlite3_column_int64(stmt, 5))
+        usage.reasoningTokens = Int(sqlite3_column_int64(stmt, 6))
+        usage.cacheReadTokens = Int(sqlite3_column_int64(stmt, 7))
+        usage.cacheWriteTokens = Int(sqlite3_column_int64(stmt, 8))
+        usage.costUsd = sqlite3_column_double(stmt, 9)
+        let updatedMs = sqlite3_column_int64(stmt, 10)
+        let updatedDate = Date(timeIntervalSince1970: Double(updatedMs) / 1000.0)
+
+        var (model, effort) = parseOpenCodeModelField(rawModel)
+
+        // Inspect recent assistant messages in session_message for last-turn context tokens & fallback model
+        let msgSQL = """
+        SELECT data FROM session_message
+        WHERE session_id = ? AND type = 'assistant'
+        ORDER BY seq DESC
+        LIMIT 8;
+        """
+        let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        var msgStmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, msgSQL, -1, &msgStmt, nil) == SQLITE_OK, let msgStmt = msgStmt {
+            defer { sqlite3_finalize(msgStmt) }
+            sqlite3_bind_text(msgStmt, 1, sessionId, -1, sqliteTransient)
+            while sqlite3_step(msgStmt) == SQLITE_ROW {
+                guard let jsonStr = sqliteText(msgStmt, 0),
+                      let jsonData = jsonStr.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] else {
+                    continue
+                }
+                if model.isEmpty {
+                    if let modelObj = obj["model"] as? [String: Any] {
+                        if let mid = modelObj["id"] as? String, !mid.isEmpty {
+                            model = mid
+                        }
+                        if effort == nil,
+                           let variant = modelObj["variant"] as? String,
+                           !variant.isEmpty, variant.lowercased() != "default" {
+                            effort = variant
+                        }
+                    } else if let mid = obj["modelID"] as? String, !mid.isEmpty {
+                        model = mid
+                    }
+                }
+                if usage.lastContextTokens == 0, let tokens = obj["tokens"] as? [String: Any] {
+                    let inp = tokens["input"] as? Int ?? 0
+                    let cacheObj = tokens["cache"] as? [String: Any]
+                    let cacheRead = cacheObj?["read"] as? Int ?? 0
+                    let cacheWrite = cacheObj?["write"] as? Int ?? 0
+                    if inp + cacheRead + cacheWrite > 0 {
+                        usage.lastContextTokens = inp + cacheRead + cacheWrite
+                    }
+                }
+                if !model.isEmpty && usage.lastContextTokens > 0 {
+                    break
+                }
+            }
+        }
+
+        usage.contextWindow = inferContextWindow(model: model, defaultWindow: 128_000)
+
+        let isRunning = presence.runningAgents.contains(.opencode) || Date().timeIntervalSince(updatedDate) < 15
+        let isInRex = presence.agentsInRex.contains(.opencode)
+
+        return AgentSessionSnapshot(
+            agent: .opencode,
+            sessionId: sessionId,
+            title: title,
+            model: model.isEmpty ? "opencode" : model,
+            effort: effort,
+            cwd: directory,
+            usage: usage,
+            isRunning: isRunning,
+            isThinking: false,
+            isInRex: isInRex,
+            lastUpdated: updatedDate,
+            sourcePath: dbURL.path
+        )
+    }
+
+    private func readOpenCodeV1(db: OpaquePointer, presence: RuntimeAgentPresence, dbURL: URL) -> AgentSessionSnapshot? {
         let sql = """
         SELECT id, title, directory, model,
                tokens_input, tokens_output, tokens_reasoning,
@@ -626,7 +777,7 @@ final class AgentUsageReader {
         guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
 
         let sessionId = sqliteText(stmt, 0) ?? "opencode"
-        let title = sqliteText(stmt, 1) ?? "OpenCode"
+        let title = sqliteText(stmt, 1).flatMap { $0.isEmpty ? nil : $0 } ?? "OpenCode"
         let directory = sqliteText(stmt, 2)
         let rawModel = sqliteText(stmt, 3) ?? ""
 
@@ -640,28 +791,21 @@ final class AgentUsageReader {
         let updatedMs = sqlite3_column_int64(stmt, 10)
         let updatedDate = Date(timeIntervalSince1970: Double(updatedMs) / 1000.0)
 
-        var model = rawModel
-        var effort: String?
-        if let mData = rawModel.data(using: .utf8),
-           let mObj = try? JSONSerialization.jsonObject(with: mData) as? [String: Any] {
-            if let mid = mObj["id"] as? String {
-                model = mid
-            }
-            if let variant = mObj["variant"] as? String, !variant.isEmpty, variant.lowercased() != "default" {
-                effort = variant
-            }
-        }
+        var (model, effort) = parseOpenCodeModelField(rawModel)
 
-        // Also query the most recent assistant message with tokens for last-turn context estimate
-        let msgSQL = "SELECT data FROM message WHERE session_id = ? AND data LIKE '%\"tokens\"%' ORDER BY time_updated DESC LIMIT 1;"
+        // Query recent assistant messages with tokens for last-turn context estimate (skipping aborted 0-token messages)
+        let msgSQL = "SELECT data FROM message WHERE session_id = ? AND data LIKE '%\"tokens\"%' ORDER BY time_updated DESC LIMIT 8;"
+        let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         var msgStmt: OpaquePointer?
         if sqlite3_prepare_v2(db, msgSQL, -1, &msgStmt, nil) == SQLITE_OK, let msgStmt = msgStmt {
             defer { sqlite3_finalize(msgStmt) }
-            sqlite3_bind_text(msgStmt, 1, (sessionId as NSString).utf8String, -1, nil)
-            if sqlite3_step(msgStmt) == SQLITE_ROW,
-               let jsonStr = sqliteText(msgStmt, 0),
-               let jsonData = jsonStr.data(using: .utf8),
-               let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] {
+            sqlite3_bind_text(msgStmt, 1, sessionId, -1, sqliteTransient)
+            while sqlite3_step(msgStmt) == SQLITE_ROW {
+                guard let jsonStr = sqliteText(msgStmt, 0),
+                      let jsonData = jsonStr.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] else {
+                    continue
+                }
                 if model.isEmpty, let mid = obj["modelID"] as? String {
                     model = mid
                 }
@@ -672,36 +816,14 @@ final class AgentUsageReader {
                     let cacheWrite = cacheObj?["write"] as? Int ?? 0
                     if inp + cacheRead + cacheWrite > 0 {
                         usage.lastContextTokens = inp + cacheRead + cacheWrite
+                        break
                     }
-                }
-            }
-        }
-
-        // Also inspect the latest message row for thinking state
-        var logIndicatesThinking = false
-        let latestMsgSQL = "SELECT data FROM message WHERE session_id = ? ORDER BY time_updated DESC LIMIT 1;"
-        var latestStmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, latestMsgSQL, -1, &latestStmt, nil) == SQLITE_OK, let latestStmt = latestStmt {
-            defer { sqlite3_finalize(latestStmt) }
-            sqlite3_bind_text(latestStmt, 1, (sessionId as NSString).utf8String, -1, nil)
-            if sqlite3_step(latestStmt) == SQLITE_ROW,
-               let jsonStr = sqliteText(latestStmt, 0),
-               let jsonData = jsonStr.data(using: .utf8),
-               let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] {
-                let role = (obj["role"] as? String ?? "").lowercased()
-                if role == "user" {
-                    logIndicatesThinking = true
-                } else if role == "assistant" {
-                    let timeObj = obj["time"] as? [String: Any]
-                    let completed = timeObj?["completed"]
-                    logIndicatesThinking = (completed == nil || completed is NSNull)
                 }
             }
         }
 
         usage.contextWindow = inferContextWindow(model: model, defaultWindow: 128_000)
         let isRunning = presence.runningAgents.contains(.opencode) || Date().timeIntervalSince(updatedDate) < 15
-        let isThinking = isRunning && logIndicatesThinking && Date().timeIntervalSince(updatedDate) < 300
         let isInRex = presence.agentsInRex.contains(.opencode)
 
         return AgentSessionSnapshot(
@@ -713,11 +835,41 @@ final class AgentUsageReader {
             cwd: directory,
             usage: usage,
             isRunning: isRunning,
-            isThinking: isThinking,
+            isThinking: false,
             isInRex: isInRex,
             lastUpdated: updatedDate,
             sourcePath: dbURL.path
         )
+    }
+
+    private func parseOpenCodeModelField(_ rawModel: String) -> (model: String, effort: String?) {
+        var model = rawModel
+        var effort: String?
+        if let mData = rawModel.data(using: .utf8),
+           let mObj = try? JSONSerialization.jsonObject(with: mData) as? [String: Any] {
+            if let mid = mObj["id"] as? String {
+                model = mid
+            }
+            if let variant = mObj["variant"] as? String, !variant.isEmpty, variant.lowercased() != "default" {
+                effort = variant
+            }
+        }
+        return (model, effort)
+    }
+
+    private func sqliteTableColumns(db: OpaquePointer, table: String) -> Set<String> {
+        var cols = Set<String>()
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA table_info(\(table));", -1, &stmt, nil) == SQLITE_OK, let stmt = stmt else {
+            return cols
+        }
+        defer { sqlite3_finalize(stmt) }
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let name = sqliteText(stmt, 1) {
+                cols.insert(name)
+            }
+        }
+        return cols
     }
 
     private func sqliteText(_ stmt: OpaquePointer, _ index: Int32) -> String? {
@@ -725,35 +877,252 @@ final class AgentUsageReader {
         return String(cString: cStr)
     }
 
-    // MARK: - 5. CommandCode (~/.commandcode/projects/*/*.jsonl)
+    // MARK: - 5. CommandCode (~/.commandcode/projects/*/*.jsonl + ~/.commandcode/session-messages/*.json)
+
+    private struct CommandCodeLiveSession {
+        let endpointId: String
+        let sessionId: String
+        let pid: Int32
+        let name: String?
+        let model: String?
+        let cwd: String?
+        let state: String
+        let stateSince: Date
+        let updatedAt: Date
+        let filePath: String
+
+        var isThinking: Bool {
+            state == "working" || state == "compacting"
+        }
+    }
 
     private func readCommandCode(presence: RuntimeAgentPresence) -> AgentSessionSnapshot? {
         let projectsDir = home.appendingPathComponent(".commandcode/projects")
-        guard let candidates = recentJSONLFiles(in: projectsDir, maxDepth: 2, excludeSuffix: ".checkpoints.jsonl", limit: 6) else {
-            return nil
-        }
+        let candidates = recentJSONLFiles(in: projectsDir, maxDepth: 2, excludeSuffix: ".checkpoints.jsonl", limit: 12) ?? []
+        let liveSessions = readCommandCodeLiveSessions()
 
-        let isRunning = presence.runningAgents.contains(.commandcode)
+        let isRunning = presence.runningAgents.contains(.commandcode) || !liveSessions.isEmpty
         let isInRex = presence.agentsInRex.contains(.commandcode)
 
+        // Live sessions are sorted with active working/compacting first, then most recent state transition
+        let primaryLive = liveSessions.first
+        var liveBySessionId: [String: CommandCodeLiveSession] = [:]
+        for session in liveSessions where !session.sessionId.isEmpty {
+            if liveBySessionId[session.sessionId] == nil {
+                liveBySessionId[session.sessionId] = session
+            }
+        }
+
+        // 1. Prefer the exact transcript matching the active live CommandCode session
+        if let live = primaryLive, !live.sessionId.isEmpty {
+            let matchedFile = candidates.first(where: { $0.url.deletingPathExtension().lastPathComponent == live.sessionId })
+                ?? findCommandCodeJSONL(sessionId: live.sessionId, in: projectsDir)
+            if let file = matchedFile,
+               let snap = loadCommandCodeSnapshot(file: file, isRunning: true, isInRex: isInRex) {
+                if snap.usage.totalTokens > 0 || live.isThinking {
+                    return applyCommandCodeLiveSession(live, to: snap)
+                }
+            } else if live.isThinking {
+                // Turn 1 of a brand-new session: CommandCode only creates <sessionId>.jsonl on first turn commit
+                return makeLiveOnlyCommandCodeSnapshot(live: live, isInRex: isInRex)
+            }
+        }
+
+        // 2. Fall back to most recently updated JSONL transcripts with token usage
         for file in candidates {
             let liveRunning = isRunning || Date().timeIntervalSince(file.mtime) < 15
-            if let cached = fileCache[file.url.path], cached.mtime == file.mtime, cached.size == file.size {
-                if cached.snapshot.usage.totalTokens > 0 {
-                    return withLiveFlags(cached.snapshot, isRunning: liveRunning, isInRex: isInRex)
+            guard let snap = loadCommandCodeSnapshot(file: file, isRunning: liveRunning, isInRex: isInRex) else {
+                continue
+            }
+            if snap.usage.totalTokens > 0 {
+                if let matchingLive = liveBySessionId[snap.sessionId] {
+                    return applyCommandCodeLiveSession(matchingLive, to: snap)
                 }
-                continue
+                if let anyLive = primaryLive {
+                    return applyCommandCodeLiveState(anyLive.isThinking, to: snap, isRunning: true, isInRex: isInRex)
+                }
+                return snap
             }
+        }
 
-            guard let parsed = parseCommandCodeJSONL(file: file, isRunning: liveRunning, isInRex: isInRex) else {
+        // 3. No JSONL with usage yet, but a live CommandCode session exists
+        if let live = primaryLive {
+            return makeLiveOnlyCommandCodeSnapshot(live: live, isInRex: isInRex)
+        }
+
+        return nil
+    }
+
+    private func readCommandCodeLiveSessions() -> [CommandCodeLiveSession] {
+        let registryDir = home.appendingPathComponent(".commandcode/session-messages")
+        guard let files = try? fm.contentsOfDirectory(
+            at: registryDir,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+
+        let now = Date()
+        var live: [CommandCodeLiveSession] = []
+
+        for url in files {
+            let filename = url.lastPathComponent
+            guard filename.hasSuffix(".json"),
+                  !filename.hasPrefix(".tmp-"),
+                  !filename.hasPrefix(".retired-") else {
                 continue
             }
-            fileCache[file.url.path] = FileCacheEntry(mtime: file.mtime, size: file.size, snapshot: parsed)
-            if parsed.usage.totalTokens > 0 {
-                return parsed
+            guard let data = try? Data(contentsOf: url),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                continue
+            }
+            if (obj["closing"] as? Bool) == true { continue }
+
+            let pid = Int32((obj["pid"] as? NSNumber)?.intValue ?? 0)
+            guard pid > 0, isProcessAlive(pid) else { continue }
+
+            let updatedMs = (obj["updatedAt"] as? NSNumber)?.doubleValue ?? 0
+            let updatedAt = Date(timeIntervalSince1970: updatedMs / 1000.0)
+            // Matches CommandCode's own 120s liveness threshold (heartbeat is every 5s)
+            guard now.timeIntervalSince(updatedAt) < 120 else { continue }
+
+            let stateSinceMs = (obj["stateSince"] as? NSNumber)?.doubleValue ?? updatedMs
+            let stateSince = Date(timeIntervalSince1970: stateSinceMs / 1000.0)
+            let endpointId = (obj["endpointId"] as? String) ?? url.deletingPathExtension().lastPathComponent
+            let sessionId = (obj["sessionId"] as? String) ?? ""
+            let state = ((obj["state"] as? String) ?? "idle").lowercased()
+            let name = (obj["name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let model = (obj["model"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let cwd = (obj["cwd"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+
+            live.append(CommandCodeLiveSession(
+                endpointId: endpointId,
+                sessionId: sessionId,
+                pid: pid,
+                name: name,
+                model: model,
+                cwd: cwd,
+                state: state,
+                stateSince: stateSince,
+                updatedAt: updatedAt,
+                filePath: url.path
+            ))
+        }
+
+        live.sort { lhs, rhs in
+            if lhs.isThinking != rhs.isThinking { return lhs.isThinking }
+            if lhs.stateSince != rhs.stateSince { return lhs.stateSince > rhs.stateSince }
+            return lhs.updatedAt > rhs.updatedAt
+        }
+        return live
+    }
+
+    private func isProcessAlive(_ pid: Int32) -> Bool {
+        if kill(pid, 0) == 0 { return true }
+        return errno == EPERM
+    }
+
+    private func findCommandCodeJSONL(sessionId: String, in projectsDir: URL) -> (url: URL, mtime: Date, size: UInt64)? {
+        guard !sessionId.isEmpty,
+              let dirs = try? fm.contentsOfDirectory(
+                at: projectsDir,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+              ) else {
+            return nil
+        }
+        let filename = "\(sessionId).jsonl"
+        for dir in dirs {
+            let candidate = dir.appendingPathComponent(filename)
+            if let info = fileStat(candidate), info.size > 0 {
+                return (candidate, info.mtime, info.size)
             }
         }
         return nil
+    }
+
+    private func loadCommandCodeSnapshot(
+        file: (url: URL, mtime: Date, size: UInt64),
+        isRunning: Bool,
+        isInRex: Bool
+    ) -> AgentSessionSnapshot? {
+        if let cached = fileCache[file.url.path], cached.mtime == file.mtime, cached.size == file.size {
+            return withLiveFlags(cached.snapshot, isRunning: isRunning, isInRex: isInRex)
+        }
+        guard let parsed = parseCommandCodeJSONL(file: file, isRunning: isRunning, isInRex: isInRex) else {
+            return nil
+        }
+        fileCache[file.url.path] = FileCacheEntry(mtime: file.mtime, size: file.size, snapshot: parsed)
+        return parsed
+    }
+
+    private func applyCommandCodeLiveSession(_ live: CommandCodeLiveSession, to snap: AgentSessionSnapshot) -> AgentSessionSnapshot {
+        let resolvedModel = live.model ?? snap.model
+        var usage = snap.usage
+        if resolvedModel != snap.model {
+            usage.contextWindow = inferContextWindow(model: resolvedModel, defaultWindow: 128_000)
+        }
+        let resolvedTitle = (snap.title == "CommandCode" && live.name != nil) ? live.name! : snap.title
+        let resolvedCwd = snap.cwd ?? live.cwd
+        let resolvedUpdated = live.isThinking ? max(snap.lastUpdated, live.stateSince) : snap.lastUpdated
+
+        return AgentSessionSnapshot(
+            agent: snap.agent,
+            sessionId: snap.sessionId,
+            title: resolvedTitle,
+            model: resolvedModel,
+            effort: snap.effort,
+            cwd: resolvedCwd,
+            usage: usage,
+            isRunning: true,
+            isThinking: live.isThinking,
+            isInRex: snap.isInRex,
+            lastUpdated: resolvedUpdated,
+            sourcePath: snap.sourcePath
+        )
+    }
+
+    private func applyCommandCodeLiveState(
+        _ isThinking: Bool,
+        to snap: AgentSessionSnapshot,
+        isRunning: Bool,
+        isInRex: Bool
+    ) -> AgentSessionSnapshot {
+        AgentSessionSnapshot(
+            agent: snap.agent,
+            sessionId: snap.sessionId,
+            title: snap.title,
+            model: snap.model,
+            effort: snap.effort,
+            cwd: snap.cwd,
+            usage: snap.usage,
+            isRunning: isRunning,
+            isThinking: isThinking,
+            isInRex: isInRex,
+            lastUpdated: snap.lastUpdated,
+            sourcePath: snap.sourcePath
+        )
+    }
+
+    private func makeLiveOnlyCommandCodeSnapshot(live: CommandCodeLiveSession, isInRex: Bool) -> AgentSessionSnapshot {
+        let model = live.model ?? "commandcode"
+        var usage = TokenUsage()
+        usage.contextWindow = inferContextWindow(model: model, defaultWindow: 128_000)
+        return AgentSessionSnapshot(
+            agent: .commandcode,
+            sessionId: live.sessionId.isEmpty ? live.endpointId : live.sessionId,
+            title: live.name ?? "CommandCode",
+            model: model,
+            effort: nil,
+            cwd: live.cwd,
+            usage: usage,
+            isRunning: true,
+            isThinking: live.isThinking,
+            isInRex: isInRex,
+            lastUpdated: live.stateSince,
+            sourcePath: live.filePath
+        )
     }
 
     private func parseCommandCodeJSONL(file: (url: URL, mtime: Date, size: UInt64), isRunning: Bool, isInRex: Bool) -> AgentSessionSnapshot? {
@@ -765,6 +1134,7 @@ final class AgentUsageReader {
         var usage = TokenUsage()
         var model = ""
         var effort: String?
+        var cwd: String?
         let sessionId = file.url.deletingPathExtension().lastPathComponent
         var title = "CommandCode"
 
@@ -779,11 +1149,20 @@ final class AgentUsageReader {
         var logIndicatesThinking = false
 
         for line in content.split(separator: "\n", omittingEmptySubsequences: true) {
-            let needsState = line.contains("\"usage\"") || line.contains("\"type\":\"message\"") || line.contains("\"type\": \"message\"")
+            let needsState = line.contains("\"usage\"") ||
+                line.contains("\"type\":\"message\"") ||
+                line.contains("\"type\": \"message\"") ||
+                line.contains("\"type\":\"session\"") ||
+                line.contains("\"type\": \"session\"")
             guard needsState,
                   let lineData = line.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
                 continue
+            }
+
+            if (obj["type"] as? String) == "session",
+               let dir = obj["cwd"] as? String, !dir.isEmpty {
+                cwd = dir
             }
 
             if (obj["type"] as? String) == "message",
@@ -793,7 +1172,16 @@ final class AgentUsageReader {
                     logIndicatesThinking = true
                 } else if role == "assistant" {
                     let stopReason = ((msg["stopReason"] as? String) ?? (msg["stop_reason"] as? String) ?? "").lowercased()
-                    logIndicatesThinking = (stopReason == "tooluse" || stopReason == "tool_use")
+                    let hasToolUseBlock: Bool
+                    if let blocks = msg["content"] as? [[String: Any]] {
+                        hasToolUseBlock = blocks.contains { block in
+                            let bType = (block["type"] as? String ?? "").lowercased()
+                            return bType == "tool_use" || bType == "tooluse"
+                        }
+                    } else {
+                        hasToolUseBlock = false
+                    }
+                    logIndicatesThinking = (stopReason == "tooluse" || stopReason == "tool_use" || hasToolUseBlock)
                 }
             }
 
@@ -835,7 +1223,7 @@ final class AgentUsageReader {
             title: title,
             model: model.isEmpty ? "commandcode" : model,
             effort: effort,
-            cwd: nil,
+            cwd: cwd,
             usage: usage,
             isRunning: isRunning,
             isThinking: isThinking,

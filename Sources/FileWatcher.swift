@@ -8,6 +8,8 @@ final class ActiveFileWatcher {
     private var watchedPaths: Set<String> = []
     private var sources: [String: DispatchSourceFileSystemObject] = [:]
     private var pendingDebounce: DispatchWorkItem?
+    private var isBurstPending = false
+    private var hasTrailingEvent = false
     private let onChange: () -> Void
 
     init(onChange: @escaping () -> Void) {
@@ -54,6 +56,8 @@ final class ActiveFileWatcher {
             guard let self = self else { return }
             self.pendingDebounce?.cancel()
             self.pendingDebounce = nil
+            self.isBurstPending = false
+            self.hasTrailingEvent = false
             for (_, src) in self.sources {
                 src.cancel()
             }
@@ -100,9 +104,32 @@ final class ActiveFileWatcher {
     }
 
     private func triggerDebounced() {
-        pendingDebounce?.cancel()
+        // Coalesced leading+trailing throttle so rapid streaming writes (e.g. SQLite WAL frames)
+        // always trigger within 60ms instead of starving a pure trailing-edge debounce.
+        if isBurstPending {
+            hasTrailingEvent = true
+            return
+        }
+        isBurstPending = true
+        hasTrailingEvent = false
+
         let work = DispatchWorkItem { [weak self] in
-            self?.onChange()
+            guard let self = self else { return }
+            self.onChange()
+            if self.hasTrailingEvent {
+                self.hasTrailingEvent = false
+                let trailing = DispatchWorkItem { [weak self] in
+                    guard let self = self else { return }
+                    self.isBurstPending = false
+                    self.pendingDebounce = nil
+                    self.onChange()
+                }
+                self.pendingDebounce = trailing
+                self.queue.asyncAfter(deadline: .now() + 0.12, execute: trailing)
+            } else {
+                self.isBurstPending = false
+                self.pendingDebounce = nil
+            }
         }
         pendingDebounce = work
         queue.asyncAfter(deadline: .now() + 0.06, execute: work)

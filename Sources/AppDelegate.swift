@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private let pollQueue = DispatchQueue(label: "com.tokubar.poll", qos: .utility)
     private var pollTimer: Timer?
+    private var liveActivityToken: NSObjectProtocol?
     private var isPolling = false
     private var needsRepoll = false
 
@@ -53,9 +54,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         schedulePoll()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             self?.schedulePoll()
         }
+        timer.tolerance = 0.25
+        pollTimer = timer
 
         // Open the dedicated TokuBar settings/layout window on launch (unless started with --background)
         if !CommandLine.arguments.contains("--background") {
@@ -72,6 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         removeOutsideClickMonitor()
+        endLiveActivity()
         pollTimer?.invalidate()
         fileWatcher?.stopAll()
         touchBarController.stop()
@@ -103,6 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         popoverPanel.onToggleTouchBar = { [weak self] in
             self?.touchBarController.toggleModalFromTray()
+            self?.updateLiveActivityState()
             self?.syncPopoverUI()
         }
         popoverPanel.onPreferencesChanged = { [weak self] in
@@ -168,6 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func closePopover() {
         removeOutsideClickMonitor()
         popoverPanel.orderOut(nil)
+        updateLiveActivityState()
     }
 
     private func installOutsideClickMonitor() {
@@ -207,12 +213,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self = self else { return }
             let presence = self.processMonitor.snapshot(frontmostBundleID: frontBundle, frontmostAppName: frontName)
             let snapshots = self.usageReader.readAll(presence: presence)
+            let watchPaths = snapshots.map(\.sourcePath) + self.usageReader.extraWatchPaths()
 
             DispatchQueue.main.async {
                 self.latestPresence = presence
                 self.latestSnapshots = snapshots
                 self.isPolling = false
-                self.fileWatcher?.watch(paths: snapshots.map(\.sourcePath))
+                self.fileWatcher?.watch(paths: watchPaths)
                 self.applyLatestStateToUI()
                 if self.needsRepoll {
                     self.schedulePoll()
@@ -278,9 +285,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             frontmostBundleID: latestPresence.frontmostBundleID,
             shouldAutoShow: shouldAutoShowTouchBar()
         )
+        updateLiveActivityState()
 
         if popoverPanel.isVisible {
             syncPopoverUI()
+        }
+    }
+
+    private func updateLiveActivityState() {
+        let shouldStayResponsive = touchBarController.isModalPresented || popoverPanel.isVisible
+        if shouldStayResponsive {
+            if liveActivityToken == nil {
+                liveActivityToken = ProcessInfo.processInfo.beginActivity(
+                    options: .userInitiatedAllowingIdleSystemSleep,
+                    reason: "Live Touch Bar agent monitoring and thinking animation"
+                )
+            }
+        } else {
+            endLiveActivity()
+        }
+    }
+
+    private func endLiveActivity() {
+        if let token = liveActivityToken {
+            ProcessInfo.processInfo.endActivity(token)
+            liveActivityToken = nil
         }
     }
 
