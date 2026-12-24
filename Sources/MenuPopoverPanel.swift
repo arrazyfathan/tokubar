@@ -70,6 +70,7 @@ final class MenuPopoverPanel: NSWindow {
 
     // General tab controls
     private let themeControl = NSSegmentedControl(labels: ["System", "Light", "Dark"], trackingMode: .selectOne, target: nil, action: nil)
+    private let dynamicBrandGlowSwitch = NSSwitch()
     private let modeControl = NSSegmentedControl(labels: ["Auto", "Always", "Pill Only"], trackingMode: .selectOne, target: nil, action: nil)
     private let modeCaption = NSTextField(wrappingLabelWithString: "")
     private let menuBarSwitch = NSSwitch()
@@ -426,8 +427,13 @@ final class MenuPopoverPanel: NSWindow {
         themeControl.target = self
         themeControl.action = #selector(themeChanged)
 
+        dynamicBrandGlowSwitch.controlSize = .mini
+        dynamicBrandGlowSwitch.target = self
+        dynamicBrandGlowSwitch.action = #selector(dynamicBrandGlowSwitchChanged)
+
         let themeRow = makeControlRow("Theme", subtitle: "Follow macOS or lock light / dark", control: themeControl)
-        populateCard(appearanceCard, rows: [themeRow])
+        let glowRow = makeDetailedSwitchRow("Dynamic brand glow", subtitle: "Match thinking glow colors to each agent's brand icon", toggle: dynamicBrandGlowSwitch)
+        populateCard(appearanceCard, rows: [themeRow, glowRow])
         appearanceGroup.addArrangedSubview(appearanceTitle)
         appearanceGroup.addArrangedSubview(appearanceCard)
         appearanceCard.widthAnchor.constraint(equalTo: appearanceGroup.widthAnchor).isActive = true
@@ -1060,6 +1066,7 @@ final class MenuPopoverPanel: NSWindow {
         menuBarSwitch.state = prefs.showMenuBarIcon ? .on : .off
         controlStripSwitch.state = prefs.showControlStripPill ? .on : .off
         hideCloseButtonSwitch.state = prefs.hideTouchBarCloseButton ? .on : .off
+        dynamicBrandGlowSwitch.state = prefs.dynamicBrandGlow ? .on : .off
         rexIdleSwitch.state = prefs.showInRexWhenIdle ? .on : .off
     }
 
@@ -1147,6 +1154,12 @@ final class MenuPopoverPanel: NSWindow {
 
     @objc private func hideCloseButtonSwitchChanged() {
         Preferences.shared.hideTouchBarCloseButton = (hideCloseButtonSwitch.state == .on)
+        onPreferencesChanged?()
+    }
+
+    @objc private func dynamicBrandGlowSwitchChanged() {
+        Preferences.shared.dynamicBrandGlow = (dynamicBrandGlowSwitch.state == .on)
+        refreshPreview(animated: false)
         onPreferencesChanged?()
     }
 

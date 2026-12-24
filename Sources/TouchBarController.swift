@@ -240,6 +240,7 @@ final class TokenDashboardView: NSView {
         let showBadge = prefs.isSectionEnabled(.agentBadge)
         badgeContainer.isHidden = !showBadge
         if showBadge {
+            badgeContainer.setStyle(prefs.dynamicBrandGlow ? .brand(snap.agent) : .classic)
             badgeContainer.setThinking(snap.isThinking)
             statusDot.isHidden = !prefs.showStatusDot
             if prefs.showStatusDot {
@@ -513,6 +514,296 @@ final class TokenDashboardView: NSView {
     }
 }
 
+private enum ThinkingGlowStyle: Equatable {
+    case classic
+    case brand(AgentKind)
+}
+
+private struct ThinkingGlowPalette {
+    let fillColor: CGColor
+    let coreColors: [CGColor]
+    let coreLocations: [NSNumber]
+    let bloomColors: [CGColor]
+    let bloomLocations: [NSNumber]
+    let hotCoreColors: [CGColor]
+    let hotCoreLocations: [NSNumber]
+
+    static let coreLocationsDefault: [NSNumber] = [0.00, 0.055, 0.105, 0.165, 0.28, 0.44, 0.60, 0.76, 0.90, 1.00]
+    static let bloomLocationsDefault: [NSNumber] = [0.00, 0.055, 0.105, 0.17, 0.30, 0.48, 0.70, 0.88, 1.00]
+    static let hotCoreLocationsDefault: [NSNumber] = [0.00, 0.035, 0.068, 0.095, 0.125, 0.175, 0.24, 0.32, 1.00]
+
+    static func resolve(_ style: ThinkingGlowStyle) -> ThinkingGlowPalette {
+        switch style {
+        case .classic:
+            return classic
+        case .brand(let agent):
+            switch agent {
+            case .antigravity: return antigravity
+            case .claude: return claude
+            case .codex: return codex
+            case .opencode: return opencode
+            case .commandcode: return commandcode
+            }
+        }
+    }
+
+    private static func rgba(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat) -> CGColor {
+        CGColor(srgbRed: r, green: g, blue: b, alpha: a)
+    }
+
+    /// Classic restrained cobalt-cyan plasma wave.
+    static let classic = ThinkingGlowPalette(
+        fillColor: rgba(0.068, 0.076, 0.122, 1.0),
+        coreColors: [
+            rgba(0.18, 0.46, 1.00, 0.54),
+            rgba(0.24, 0.84, 1.00, 0.90),
+            rgba(0.94, 0.99, 1.00, 1.00),
+            rgba(0.26, 0.88, 1.00, 0.98),
+            rgba(0.16, 0.52, 1.00, 0.84),
+            rgba(0.20, 0.34, 0.98, 0.58),
+            rgba(0.26, 0.26, 0.96, 0.42),
+            rgba(0.18, 0.34, 0.95, 0.30),
+            rgba(0.16, 0.38, 0.98, 0.36),
+            rgba(0.18, 0.46, 1.00, 0.54),
+        ],
+        coreLocations: coreLocationsDefault,
+        bloomColors: [
+            rgba(0.14, 0.40, 1.00, 0.44),
+            rgba(0.20, 0.78, 1.00, 0.86),
+            rgba(0.58, 0.95, 1.00, 1.00),
+            rgba(0.20, 0.80, 1.00, 0.92),
+            rgba(0.14, 0.42, 1.00, 0.68),
+            rgba(0.22, 0.22, 0.96, 0.42),
+            rgba(0.16, 0.28, 0.95, 0.24),
+            rgba(0.14, 0.32, 0.96, 0.28),
+            rgba(0.14, 0.40, 1.00, 0.44),
+        ],
+        bloomLocations: bloomLocationsDefault,
+        hotCoreColors: [
+            rgba(0.62, 0.94, 1.00, 0.00),
+            rgba(0.62, 0.94, 1.00, 0.00),
+            rgba(0.72, 0.96, 1.00, 0.52),
+            rgba(0.98, 1.00, 1.00, 0.96),
+            rgba(0.98, 1.00, 1.00, 0.96),
+            rgba(0.58, 0.93, 1.00, 0.48),
+            rgba(0.45, 0.86, 1.00, 0.14),
+            rgba(0.62, 0.94, 1.00, 0.00),
+            rgba(0.62, 0.94, 1.00, 0.00),
+        ],
+        hotCoreLocations: hotCoreLocationsDefault
+    )
+
+    /// Antigravity brand icon: Google Blue → Sky Cyan crest trailing gentle Mint Green & Warm Gold-Coral.
+    static let antigravity = ThinkingGlowPalette(
+        fillColor: rgba(0.068, 0.078, 0.116, 1.0),
+        coreColors: [
+            rgba(0.22, 0.54, 1.00, 0.56), // Google Blue approaching head
+            rgba(0.32, 0.80, 1.00, 0.92), // Sky Cyan front edge
+            rgba(0.94, 0.99, 1.00, 1.00), // Luminous ice-white crest
+            rgba(0.28, 0.72, 1.00, 0.96), // Electric Google Blue wake
+            rgba(0.32, 0.80, 0.52, 0.80), // Antigravity Mint-Green mid-tail
+            rgba(0.94, 0.74, 0.28, 0.62), // Warm Google Gold tail
+            rgba(0.92, 0.40, 0.34, 0.48), // Soft Coral-Red accent
+            rgba(0.24, 0.48, 0.96, 0.34), // Calm Google Sapphire trough
+            rgba(0.20, 0.48, 0.98, 0.40),
+            rgba(0.22, 0.54, 1.00, 0.56),
+        ],
+        coreLocations: coreLocationsDefault,
+        bloomColors: [
+            rgba(0.18, 0.48, 1.00, 0.44),
+            rgba(0.26, 0.76, 1.00, 0.86),
+            rgba(0.56, 0.90, 1.00, 1.00),
+            rgba(0.22, 0.66, 1.00, 0.90),
+            rgba(0.26, 0.76, 0.48, 0.68),
+            rgba(0.92, 0.66, 0.24, 0.46),
+            rgba(0.88, 0.36, 0.32, 0.32),
+            rgba(0.18, 0.42, 0.95, 0.26),
+            rgba(0.18, 0.48, 1.00, 0.44),
+        ],
+        bloomLocations: bloomLocationsDefault,
+        hotCoreColors: [
+            rgba(0.65, 0.92, 1.00, 0.00),
+            rgba(0.65, 0.92, 1.00, 0.00),
+            rgba(0.74, 0.95, 1.00, 0.52),
+            rgba(0.98, 1.00, 1.00, 0.96),
+            rgba(0.98, 1.00, 1.00, 0.96),
+            rgba(0.60, 0.92, 0.86, 0.46),
+            rgba(0.42, 0.84, 0.64, 0.14),
+            rgba(0.65, 0.92, 1.00, 0.00),
+            rgba(0.65, 0.92, 1.00, 0.00),
+        ],
+        hotCoreLocations: hotCoreLocationsDefault
+    )
+
+    /// Claude brand icon: warm Anthropic Terracotta & glowing Peach-Amber.
+    static let claude = ThinkingGlowPalette(
+        fillColor: rgba(0.115, 0.074, 0.062, 1.0),
+        coreColors: [
+            rgba(0.88, 0.46, 0.31, 0.54),
+            rgba(1.00, 0.66, 0.46, 0.92),
+            rgba(1.00, 0.96, 0.92, 1.00), // Warm ivory-white crest
+            rgba(1.00, 0.68, 0.48, 0.96), // Luminous peach-amber wake
+            rgba(0.88, 0.46, 0.30, 0.84), // Signature Claude terracotta
+            rgba(0.72, 0.32, 0.19, 0.58), // Rich burnt sienna
+            rgba(0.58, 0.25, 0.15, 0.42), // Deep warm copper
+            rgba(0.64, 0.30, 0.20, 0.30), // Calm terracotta trough
+            rgba(0.76, 0.38, 0.25, 0.38),
+            rgba(0.88, 0.46, 0.31, 0.54),
+        ],
+        coreLocations: coreLocationsDefault,
+        bloomColors: [
+            rgba(0.85, 0.42, 0.26, 0.44),
+            rgba(1.00, 0.62, 0.40, 0.86),
+            rgba(1.00, 0.84, 0.70, 1.00),
+            rgba(0.96, 0.58, 0.38, 0.90),
+            rgba(0.84, 0.40, 0.24, 0.68),
+            rgba(0.66, 0.26, 0.14, 0.42),
+            rgba(0.56, 0.24, 0.14, 0.24),
+            rgba(0.70, 0.32, 0.20, 0.30),
+            rgba(0.85, 0.42, 0.26, 0.44),
+        ],
+        bloomLocations: bloomLocationsDefault,
+        hotCoreColors: [
+            rgba(1.00, 0.82, 0.68, 0.00),
+            rgba(1.00, 0.82, 0.68, 0.00),
+            rgba(1.00, 0.86, 0.74, 0.52),
+            rgba(1.00, 0.98, 0.95, 0.96),
+            rgba(1.00, 0.98, 0.95, 0.96),
+            rgba(1.00, 0.78, 0.62, 0.48),
+            rgba(0.95, 0.60, 0.42, 0.14),
+            rgba(1.00, 0.82, 0.68, 0.00),
+            rgba(1.00, 0.82, 0.68, 0.00),
+        ],
+        hotCoreLocations: hotCoreLocationsDefault
+    )
+
+    /// Codex brand icon: iridescent Lavender-Periwinkle cloud → Electric Ultramarine Indigo.
+    static let codex = ThinkingGlowPalette(
+        fillColor: rgba(0.076, 0.072, 0.130, 1.0),
+        coreColors: [
+            rgba(0.44, 0.48, 1.00, 0.54),
+            rgba(0.72, 0.66, 1.00, 0.92),
+            rgba(0.96, 0.94, 1.00, 1.00), // Soft lavender-white crest
+            rgba(0.74, 0.68, 1.00, 0.98), // Periwinkle mist wake
+            rgba(0.44, 0.48, 1.00, 0.84), // Electric violet-blue
+            rgba(0.26, 0.30, 0.96, 0.58), // Deep ultramarine
+            rgba(0.32, 0.24, 0.92, 0.42), // Midnight indigo
+            rgba(0.28, 0.30, 0.88, 0.30), // Calm periwinkle-indigo trough
+            rgba(0.34, 0.38, 0.94, 0.38),
+            rgba(0.44, 0.48, 1.00, 0.54),
+        ],
+        coreLocations: coreLocationsDefault,
+        bloomColors: [
+            rgba(0.38, 0.42, 1.00, 0.44),
+            rgba(0.68, 0.62, 1.00, 0.86),
+            rgba(0.86, 0.82, 1.00, 1.00),
+            rgba(0.64, 0.60, 1.00, 0.92),
+            rgba(0.36, 0.40, 1.00, 0.68),
+            rgba(0.24, 0.24, 0.92, 0.42),
+            rgba(0.22, 0.22, 0.86, 0.24),
+            rgba(0.30, 0.32, 0.92, 0.30),
+            rgba(0.38, 0.42, 1.00, 0.44),
+        ],
+        bloomLocations: bloomLocationsDefault,
+        hotCoreColors: [
+            rgba(0.84, 0.80, 1.00, 0.00),
+            rgba(0.84, 0.80, 1.00, 0.00),
+            rgba(0.88, 0.84, 1.00, 0.52),
+            rgba(0.99, 0.98, 1.00, 0.96),
+            rgba(0.99, 0.98, 1.00, 0.96),
+            rgba(0.78, 0.74, 1.00, 0.48),
+            rgba(0.56, 0.58, 1.00, 0.14),
+            rgba(0.84, 0.80, 1.00, 0.00),
+            rgba(0.84, 0.80, 1.00, 0.00),
+        ],
+        hotCoreLocations: hotCoreLocationsDefault
+    )
+
+    /// OpenCode brand icon: stark minimalist monochrome Platinum-Silver & Pure White.
+    static let opencode = ThinkingGlowPalette(
+        fillColor: rgba(0.082, 0.086, 0.098, 1.0),
+        coreColors: [
+            rgba(0.68, 0.73, 0.82, 0.50),
+            rgba(0.86, 0.90, 0.96, 0.88),
+            rgba(1.00, 1.00, 1.00, 1.00), // Pure crisp white crest
+            rgba(0.86, 0.90, 0.95, 0.94), // Platinum silver wake
+            rgba(0.64, 0.70, 0.79, 0.78), // Brushed steel
+            rgba(0.46, 0.52, 0.62, 0.54), // Cool slate
+            rgba(0.38, 0.43, 0.52, 0.38), // Graphite shimmer
+            rgba(0.42, 0.47, 0.56, 0.28), // Calm silver trough
+            rgba(0.54, 0.60, 0.70, 0.36),
+            rgba(0.68, 0.73, 0.82, 0.50),
+        ],
+        coreLocations: coreLocationsDefault,
+        bloomColors: [
+            rgba(0.62, 0.68, 0.78, 0.40),
+            rgba(0.84, 0.88, 0.95, 0.82),
+            rgba(0.98, 0.99, 1.00, 0.96),
+            rgba(0.80, 0.85, 0.93, 0.86),
+            rgba(0.56, 0.62, 0.74, 0.62),
+            rgba(0.40, 0.46, 0.56, 0.38),
+            rgba(0.34, 0.39, 0.48, 0.22),
+            rgba(0.48, 0.54, 0.64, 0.28),
+            rgba(0.62, 0.68, 0.78, 0.40),
+        ],
+        bloomLocations: bloomLocationsDefault,
+        hotCoreColors: [
+            rgba(0.90, 0.94, 1.00, 0.00),
+            rgba(0.90, 0.94, 1.00, 0.00),
+            rgba(0.94, 0.96, 1.00, 0.52),
+            rgba(1.00, 1.00, 1.00, 0.98),
+            rgba(1.00, 1.00, 1.00, 0.98),
+            rgba(0.86, 0.90, 0.96, 0.46),
+            rgba(0.72, 0.78, 0.86, 0.14),
+            rgba(0.90, 0.94, 1.00, 0.00),
+            rgba(0.90, 0.94, 1.00, 0.00),
+        ],
+        hotCoreLocations: hotCoreLocationsDefault
+    )
+
+    /// CommandCode brand icon: crisp white ⌘ keycap with warm Champagne-Titanium glow.
+    static let commandcode = ThinkingGlowPalette(
+        fillColor: rgba(0.100, 0.092, 0.072, 1.0),
+        coreColors: [
+            rgba(0.88, 0.72, 0.36, 0.52),
+            rgba(1.00, 0.88, 0.58, 0.90),
+            rgba(1.00, 0.99, 0.94, 1.00), // Warm pearl-white crest
+            rgba(1.00, 0.86, 0.52, 0.96), // Champagne gold wake
+            rgba(0.88, 0.68, 0.28, 0.80), // CommandCode warm gold
+            rgba(0.68, 0.50, 0.20, 0.56), // Muted brass
+            rgba(0.54, 0.40, 0.16, 0.40), // Deep bronze
+            rgba(0.60, 0.46, 0.22, 0.28), // Calm warm gold trough
+            rgba(0.74, 0.58, 0.28, 0.36),
+            rgba(0.88, 0.72, 0.36, 0.52),
+        ],
+        coreLocations: coreLocationsDefault,
+        bloomColors: [
+            rgba(0.86, 0.68, 0.30, 0.42),
+            rgba(1.00, 0.84, 0.48, 0.84),
+            rgba(1.00, 0.94, 0.78, 0.98),
+            rgba(0.96, 0.80, 0.42, 0.88),
+            rgba(0.82, 0.62, 0.22, 0.64),
+            rgba(0.62, 0.44, 0.16, 0.38),
+            rgba(0.50, 0.36, 0.14, 0.22),
+            rgba(0.68, 0.52, 0.22, 0.28),
+            rgba(0.86, 0.68, 0.30, 0.42),
+        ],
+        bloomLocations: bloomLocationsDefault,
+        hotCoreColors: [
+            rgba(1.00, 0.94, 0.78, 0.00),
+            rgba(1.00, 0.94, 0.78, 0.00),
+            rgba(1.00, 0.95, 0.82, 0.52),
+            rgba(1.00, 0.99, 0.96, 0.98),
+            rgba(1.00, 0.99, 0.96, 0.98),
+            rgba(1.00, 0.90, 0.66, 0.46),
+            rgba(0.92, 0.76, 0.42, 0.14),
+            rgba(1.00, 0.94, 0.78, 0.00),
+            rgba(1.00, 0.94, 0.78, 0.00),
+        ],
+        hotCoreLocations: hotCoreLocationsDefault
+    )
+}
+
 private final class ThinkingGlowBadgeView: NSView {
     private final class GlowBackdropView: NSView {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -545,65 +836,13 @@ private final class ThinkingGlowBadgeView: NSView {
 
     private var isThinkingActive = false
     private var glowGeneration = 0
+    private var currentStyle: ThinkingGlowStyle = .classic
+    private var currentPalette: ThinkingGlowPalette = .classic
 
     private let cornerRadius: CGFloat = 6.5
     private let outerBleed: CGFloat = 6.0
 
     private static let idleFillColor = NSColor(white: 0.18, alpha: 1.0).cgColor
-    private static let thinkingFillColor = CGColor(srgbRed: 0.068, green: 0.076, blue: 0.122, alpha: 1.0)
-
-    /// Fluid core rim: continuous luminous cobalt-indigo perimeter with a soft ice-white/cyan leading wave
-    /// and a lush trailing tail that never drops to zero intensity.
-    private static let coreCometColors: [CGColor] = [
-        CGColor(srgbRed: 0.18, green: 0.46, blue: 1.00, alpha: 0.54), // Swelling cobalt approaching head
-        CGColor(srgbRed: 0.24, green: 0.84, blue: 1.00, alpha: 0.90), // Feathered cyan front edge
-        CGColor(srgbRed: 0.94, green: 0.99, blue: 1.00, alpha: 1.00), // Luminous ice-white thinking crest
-        CGColor(srgbRed: 0.26, green: 0.88, blue: 1.00, alpha: 0.98), // Electric cyan wake
-        CGColor(srgbRed: 0.16, green: 0.52, blue: 1.00, alpha: 0.84), // Vivid sapphire mid-tail
-        CGColor(srgbRed: 0.20, green: 0.34, blue: 0.98, alpha: 0.58), // Deep cobalt tail
-        CGColor(srgbRed: 0.26, green: 0.26, blue: 0.96, alpha: 0.42), // Soft indigo-blue shimmer
-        CGColor(srgbRed: 0.18, green: 0.34, blue: 0.95, alpha: 0.30), // Calm ambient cobalt trough (never zero)
-        CGColor(srgbRed: 0.16, green: 0.38, blue: 0.98, alpha: 0.36), // Rising ambient glow
-        CGColor(srgbRed: 0.18, green: 0.46, blue: 1.00, alpha: 0.54), // Seamless loop
-    ]
-
-    private static let coreCometLocations: [NSNumber] = [
-        0.00, 0.055, 0.105, 0.165, 0.28, 0.44, 0.60, 0.76, 0.90, 1.00,
-    ]
-
-    /// Atmospheric outer & inner bloom: soft living cobalt-indigo aura all around, brightening under the wave.
-    private static let bloomCometColors: [CGColor] = [
-        CGColor(srgbRed: 0.14, green: 0.40, blue: 1.00, alpha: 0.44),
-        CGColor(srgbRed: 0.20, green: 0.78, blue: 1.00, alpha: 0.86),
-        CGColor(srgbRed: 0.58, green: 0.95, blue: 1.00, alpha: 1.00), // Soft cyan halo at crest
-        CGColor(srgbRed: 0.20, green: 0.80, blue: 1.00, alpha: 0.92),
-        CGColor(srgbRed: 0.14, green: 0.42, blue: 1.00, alpha: 0.68), // Rich royal blue tail bloom
-        CGColor(srgbRed: 0.22, green: 0.22, blue: 0.96, alpha: 0.42), // Deep indigo atmospheric glow
-        CGColor(srgbRed: 0.16, green: 0.28, blue: 0.95, alpha: 0.24), // Soft ambient trough (never blacked out)
-        CGColor(srgbRed: 0.14, green: 0.32, blue: 0.96, alpha: 0.28),
-        CGColor(srgbRed: 0.14, green: 0.40, blue: 1.00, alpha: 0.44),
-    ]
-
-    private static let bloomCometLocations: [NSNumber] = [
-        0.00, 0.055, 0.105, 0.17, 0.30, 0.48, 0.70, 0.88, 1.00,
-    ]
-
-    /// Soft feathered ice-white core filament inside the moving light crest.
-    private static let hotCoreColors: [CGColor] = [
-        CGColor(srgbRed: 0.62, green: 0.94, blue: 1.00, alpha: 0.00),
-        CGColor(srgbRed: 0.62, green: 0.94, blue: 1.00, alpha: 0.00),
-        CGColor(srgbRed: 0.72, green: 0.96, blue: 1.00, alpha: 0.52),
-        CGColor(srgbRed: 0.98, green: 1.00, blue: 1.00, alpha: 0.96),
-        CGColor(srgbRed: 0.98, green: 1.00, blue: 1.00, alpha: 0.96),
-        CGColor(srgbRed: 0.58, green: 0.93, blue: 1.00, alpha: 0.48),
-        CGColor(srgbRed: 0.45, green: 0.86, blue: 1.00, alpha: 0.14),
-        CGColor(srgbRed: 0.62, green: 0.94, blue: 1.00, alpha: 0.00),
-        CGColor(srgbRed: 0.62, green: 0.94, blue: 1.00, alpha: 0.00),
-    ]
-
-    private static let hotCoreLocations: [NSNumber] = [
-        0.00, 0.035, 0.068, 0.095, 0.125, 0.175, 0.24, 0.32, 1.00,
-    ]
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -632,17 +871,17 @@ private final class ThinkingGlowBadgeView: NSView {
 
         guard let root = backdropView.layer else { return }
 
-        // 1. Atmospheric cobalt-cyan OLED bloom hugging the circulating comet
+        // 1. Atmospheric bloom hugging the circulating wave
         outerBloomRoot.opacity = 0.0
         outerBloomRoot.masksToBounds = false
 
-        configureConic(outerWideGradient, colors: Self.bloomCometColors, locations: Self.bloomCometLocations)
+        configureConic(outerWideGradient, colors: currentPalette.bloomColors, locations: currentPalette.bloomLocations)
         configureStrokeMask(outerWideMask, lineWidth: 3.4)
         outerWideContainer.opacity = 0.92
         outerWideContainer.addSublayer(outerWideGradient)
         outerWideContainer.mask = outerWideMask
 
-        configureConic(outerMidGradient, colors: Self.bloomCometColors, locations: Self.bloomCometLocations)
+        configureConic(outerMidGradient, colors: currentPalette.bloomColors, locations: currentPalette.bloomLocations)
         configureStrokeMask(outerMidMask, lineWidth: 2.0)
         outerMidContainer.opacity = 0.78
         outerMidContainer.addSublayer(outerMidGradient)
@@ -667,13 +906,13 @@ private final class ThinkingGlowBadgeView: NSView {
         badgeFillLayer.cornerCurve = .continuous
         badgeFillLayer.backgroundColor = Self.idleFillColor
 
-        // 3. Soft cobalt inner glass bleed + crisp cyan-blue comet rim + hot white plasma core
+        // 3. Soft inner glass bleed + crisp circulating rim + feathered bright core
         innerRimRoot.opacity = 0.0
         innerRimRoot.cornerRadius = cornerRadius
         innerRimRoot.cornerCurve = .continuous
         innerRimRoot.masksToBounds = true
 
-        configureConic(innerWashGradient, colors: Self.bloomCometColors, locations: Self.bloomCometLocations)
+        configureConic(innerWashGradient, colors: currentPalette.bloomColors, locations: currentPalette.bloomLocations)
         configureStrokeMask(innerWashMask, lineWidth: 3.4)
         innerWashContainer.opacity = 0.52
         innerWashContainer.addSublayer(innerWashGradient)
@@ -684,13 +923,13 @@ private final class ThinkingGlowBadgeView: NSView {
             innerWashContainer.filters = [innerBlur]
         }
 
-        configureConic(coreBorderGradient, colors: Self.coreCometColors, locations: Self.coreCometLocations)
+        configureConic(coreBorderGradient, colors: currentPalette.coreColors, locations: currentPalette.coreLocations)
         configureStrokeMask(coreBorderMask, lineWidth: 1.45)
         coreBorderContainer.opacity = 1.0
         coreBorderContainer.addSublayer(coreBorderGradient)
         coreBorderContainer.mask = coreBorderMask
 
-        configureConic(specularGradient, colors: Self.hotCoreColors, locations: Self.hotCoreLocations)
+        configureConic(specularGradient, colors: currentPalette.hotCoreColors, locations: currentPalette.hotCoreLocations)
         configureStrokeMask(specularMask, lineWidth: 1.05)
         specularContainer.opacity = 1.0
         specularContainer.addSublayer(specularGradient)
@@ -719,6 +958,14 @@ private final class ThinkingGlowBadgeView: NSView {
         mask.lineWidth = lineWidth
         mask.lineCap = .round
         mask.lineJoin = .round
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil && isThinkingActive {
+            needsLayout = true
+            startOrbitAnimations()
+        }
     }
 
     override func layout() {
@@ -786,6 +1033,31 @@ private final class ThinkingGlowBadgeView: NSView {
         return CGPath(roundedRect: rect, cornerWidth: clampedR, cornerHeight: clampedR, transform: nil)
     }
 
+    func setStyle(_ style: ThinkingGlowStyle) {
+        guard style != currentStyle else { return }
+        currentStyle = style
+        let palette = ThinkingGlowPalette.resolve(style)
+        currentPalette = palette
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        outerWideGradient.colors = palette.bloomColors
+        outerWideGradient.locations = palette.bloomLocations
+        outerMidGradient.colors = palette.bloomColors
+        outerMidGradient.locations = palette.bloomLocations
+        innerWashGradient.colors = palette.bloomColors
+        innerWashGradient.locations = palette.bloomLocations
+        coreBorderGradient.colors = palette.coreColors
+        coreBorderGradient.locations = palette.coreLocations
+        specularGradient.colors = palette.hotCoreColors
+        specularGradient.locations = palette.hotCoreLocations
+        CATransaction.commit()
+
+        if isThinkingActive {
+            animateFillColor(to: palette.fillColor, duration: 0.24)
+        }
+    }
+
     func setThinking(_ active: Bool) {
         if active == isThinkingActive { return }
         isThinkingActive = active
@@ -796,7 +1068,7 @@ private final class ThinkingGlowBadgeView: NSView {
             startOrbitAnimations()
             animateOpacity(on: outerBloomRoot, to: 1.0, duration: 0.32)
             animateOpacity(on: innerRimRoot, to: 1.0, duration: 0.30)
-            animateFillColor(to: Self.thinkingFillColor, duration: 0.28)
+            animateFillColor(to: currentPalette.fillColor, duration: 0.28)
         } else {
             animateOpacity(on: outerBloomRoot, to: 0.0, duration: 0.42)
             animateOpacity(on: innerRimRoot, to: 0.0, duration: 0.40)
@@ -830,6 +1102,7 @@ private final class ThinkingGlowBadgeView: NSView {
             breath.autoreverses = true
             breath.repeatCount = .infinity
             breath.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            breath.isRemovedOnCompletion = false
             outerWideContainer.add(breath, forKey: "auraBreath")
         }
     }

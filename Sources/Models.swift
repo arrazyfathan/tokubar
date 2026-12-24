@@ -419,6 +419,7 @@ final class Preferences {
         static let showMenuBarIcon = "tokubar.showMenuBarIcon"
         static let showControlStripPill = "tokubar.showControlStripPill"
         static let hideTouchBarCloseButton = "tokubar.hideTouchBarCloseButton"
+        static let dynamicBrandGlow = "tokubar.dynamicBrandGlow"
         static let showInRexWhenIdle = "tokubar.showInRexWhenIdle"
         static let showStatusDot = "tokubar.showStatusDot"
         static let showAgentName = "tokubar.showAgentName"
@@ -501,6 +502,11 @@ final class Preferences {
     var hideTouchBarCloseButton: Bool {
         get { bool(forKey: Keys.hideTouchBarCloseButton, default: false) }
         set { defaults.set(newValue, forKey: Keys.hideTouchBarCloseButton) }
+    }
+
+    var dynamicBrandGlow: Bool {
+        get { bool(forKey: Keys.dynamicBrandGlow, default: false) }
+        set { defaults.set(newValue, forKey: Keys.dynamicBrandGlow) }
     }
 
     var showInRexWhenIdle: Bool {
