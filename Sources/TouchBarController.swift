@@ -32,18 +32,24 @@ final class TokenDashboardView: NSView {
     private let inPill = MetricPillView(label: "IN")
     private let outPill = MetricPillView(label: "OUT")
     private let cachePill = MetricPillView(label: "CACHE")
-    private let totalContainer = NSStackView()
+    private let totalContainer = NSView()
     private let totalPill = MetricPillView(label: "TOT")
+    private let deltaClipView = NSView()
     private let deltaLabel = NSTextField(labelWithString: "")
+    private var deltaWidthConstraint: NSLayoutConstraint?
     private let costLabel = NSTextField(labelWithString: "")
 
     private var currentOrder: [TouchBarSection] = []
     private var isPulsing = false
     private var lastTrackedSessionKey: String?
     private var lastTrackedTotalTokens: Int = 0
+    private var activeDeltaTokens: Int = 0
+    private var isDeltaVisible = false
+    private var deltaAnimationGeneration: Int = 0
     private var deltaHideWorkItem: DispatchWorkItem?
 
     var onBadgeTap: (() -> Void)?
+    var onContentSizeChanged: (() -> Void)?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -115,18 +121,41 @@ final class TokenDashboardView: NSView {
             badgeContainer.heightAnchor.constraint(equalToConstant: 24),
         ])
 
-        // Total + live delta pill container
+        // Total + animated live delta container (fixed 22pt height keeps TOT centered with 5H/7D/CTX)
+        totalContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        deltaClipView.wantsLayer = true
+        deltaClipView.layer?.masksToBounds = true
+        deltaClipView.translatesAutoresizingMaskIntoConstraints = false
+
+        deltaLabel.wantsLayer = true
         deltaLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .bold)
         deltaLabel.textColor = NSColor(calibratedRed: 0.25, green: 0.94, blue: 0.54, alpha: 1.0)
-        deltaLabel.isHidden = true
+        deltaLabel.alphaValue = 0.0
         deltaLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        totalContainer.orientation = .horizontal
-        totalContainer.alignment = .firstBaseline
-        totalContainer.spacing = 4
-        totalContainer.translatesAutoresizingMaskIntoConstraints = false
-        totalContainer.addArrangedSubview(totalPill)
-        totalContainer.addArrangedSubview(deltaLabel)
+        deltaClipView.addSubview(deltaLabel)
+        totalContainer.addSubview(totalPill)
+        totalContainer.addSubview(deltaClipView)
+
+        let deltaWidth = deltaClipView.widthAnchor.constraint(equalToConstant: 0)
+        deltaWidthConstraint = deltaWidth
+
+        NSLayoutConstraint.activate([
+            totalContainer.heightAnchor.constraint(equalToConstant: 22),
+
+            totalPill.leadingAnchor.constraint(equalTo: totalContainer.leadingAnchor),
+            totalPill.centerYAnchor.constraint(equalTo: totalContainer.centerYAnchor),
+
+            deltaClipView.leadingAnchor.constraint(equalTo: totalPill.trailingAnchor),
+            deltaClipView.trailingAnchor.constraint(equalTo: totalContainer.trailingAnchor),
+            deltaClipView.topAnchor.constraint(equalTo: totalContainer.topAnchor),
+            deltaClipView.bottomAnchor.constraint(equalTo: totalContainer.bottomAnchor),
+            deltaWidth,
+
+            deltaLabel.leadingAnchor.constraint(equalTo: deltaClipView.leadingAnchor, constant: 5),
+            deltaLabel.firstBaselineAnchor.constraint(equalTo: totalPill.baselineAnchor),
+        ])
 
         costLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
         costLabel.textColor = NSColor(calibratedRed: 0.98, green: 0.80, blue: 0.34, alpha: 1.0)
@@ -201,7 +230,7 @@ final class TokenDashboardView: NSView {
             outPill.isHidden = true
             cachePill.isHidden = true
             totalContainer.isHidden = true
-            deltaLabel.isHidden = true
+            hideDeltaFlash(animated: false)
             costLabel.isHidden = true
             return
         }
@@ -302,16 +331,16 @@ final class TokenDashboardView: NSView {
         }
 
         // Live +delta flash
-        let anyTokenShown = showIn || showOut || showCache || showTotal
         let sessionKey = "\(snap.agent.rawValue):\(snap.sessionId)"
-        if lastTrackedSessionKey == sessionKey {
+        if !showTotal {
+            hideDeltaFlash(animated: false)
+        } else if lastTrackedSessionKey == sessionKey {
             let delta = snap.usage.totalTokens - lastTrackedTotalTokens
-            if delta > 0 && anyTokenShown {
+            if delta > 0 {
                 showDeltaFlash(delta: delta)
             }
         } else {
-            deltaHideWorkItem?.cancel()
-            deltaLabel.isHidden = true
+            hideDeltaFlash(animated: false)
         }
         lastTrackedSessionKey = sessionKey
         lastTrackedTotalTokens = snap.usage.totalTokens
@@ -335,15 +364,151 @@ final class TokenDashboardView: NSView {
         }
     }
 
+    private func centeredDeltaTransform(dx: CGFloat = 0, dy: CGFloat = 0, scale: CGFloat = 1.0) -> CATransform3D {
+        let bounds = deltaLabel.bounds
+        var t = CATransform3DIdentity
+        t = CATransform3DTranslate(t, bounds.midX + dx, bounds.midY + dy, 0)
+        t = CATransform3DScale(t, scale, scale, 1.0)
+        t = CATransform3DTranslate(t, -bounds.midX, -bounds.midY, 0)
+        return t
+    }
+
     private func showDeltaFlash(delta: Int) {
         deltaHideWorkItem?.cancel()
-        deltaLabel.stringValue = "+\(TokenUsage.formatCount(delta))"
-        deltaLabel.isHidden = false
+        deltaAnimationGeneration += 1
+        let generation = deltaAnimationGeneration
+
+        let wasVisible = isDeltaVisible
+        activeDeltaTokens = wasVisible ? (activeDeltaTokens + delta) : delta
+        isDeltaVisible = true
+
+        deltaLabel.stringValue = "+\(TokenUsage.formatCount(activeDeltaTokens))"
+        deltaLabel.layoutSubtreeIfNeeded()
+        let targetWidth = ceil(deltaLabel.fittingSize.width) + 6
+
+        if Motion.reduceMotion {
+            deltaLabel.layer?.removeAnimation(forKey: "deltaMotion")
+            deltaLabel.layer?.transform = CATransform3DIdentity
+            deltaWidthConstraint?.constant = targetWidth
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = Motion.easeOut
+                deltaLabel.animator().alphaValue = 1.0
+            }
+            onContentSizeChanged?()
+        } else if !wasVisible {
+            deltaLabel.layer?.removeAnimation(forKey: "deltaMotion")
+            deltaLabel.alphaValue = 0.0
+            totalContainer.layoutSubtreeIfNeeded()
+
+            let startTransform = centeredDeltaTransform(dy: -4, scale: 0.92)
+            deltaLabel.layer?.transform = CATransform3DIdentity
+
+            let transformAnim = CABasicAnimation(keyPath: "transform")
+            transformAnim.fromValue = startTransform
+            transformAnim.toValue = CATransform3DIdentity
+            transformAnim.duration = 0.22
+            transformAnim.timingFunction = Motion.easeOut
+            deltaLabel.layer?.add(transformAnim, forKey: "deltaMotion")
+
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.22
+                ctx.timingFunction = Motion.easeOut
+                deltaWidthConstraint?.animator().constant = targetWidth
+                deltaLabel.animator().alphaValue = 1.0
+            } completionHandler: { [weak self] in
+                self?.onContentSizeChanged?()
+            }
+        } else {
+            deltaLabel.layer?.removeAnimation(forKey: "deltaMotion")
+            totalContainer.layoutSubtreeIfNeeded()
+
+            let bumpTransform = centeredDeltaTransform(dy: -1.5, scale: 1.06)
+            deltaLabel.layer?.transform = CATransform3DIdentity
+
+            let bumpAnim = CABasicAnimation(keyPath: "transform")
+            bumpAnim.fromValue = bumpTransform
+            bumpAnim.toValue = CATransform3DIdentity
+            bumpAnim.duration = 0.16
+            bumpAnim.timingFunction = Motion.easeOut
+            deltaLabel.layer?.add(bumpAnim, forKey: "deltaMotion")
+
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = Motion.easeOut
+                deltaWidthConstraint?.animator().constant = targetWidth
+                deltaLabel.animator().alphaValue = 1.0
+            } completionHandler: { [weak self] in
+                self?.onContentSizeChanged?()
+            }
+        }
+
         let work = DispatchWorkItem { [weak self] in
-            self?.deltaLabel.isHidden = true
+            self?.hideDeltaFlash(animated: true, expectedGeneration: generation)
         }
         deltaHideWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.6, execute: work)
+    }
+
+    private func hideDeltaFlash(animated: Bool, expectedGeneration: Int? = nil) {
+        if let expected = expectedGeneration, expected != deltaAnimationGeneration { return }
+        deltaHideWorkItem?.cancel()
+        deltaHideWorkItem = nil
+
+        if !animated {
+            deltaAnimationGeneration += 1
+            activeDeltaTokens = 0
+            isDeltaVisible = false
+            deltaLabel.layer?.removeAnimation(forKey: "deltaMotion")
+            deltaLabel.layer?.transform = CATransform3DIdentity
+            deltaLabel.alphaValue = 0.0
+            deltaWidthConstraint?.constant = 0
+            onContentSizeChanged?()
+            return
+        }
+
+        guard isDeltaVisible else { return }
+        deltaAnimationGeneration += 1
+        let exitGeneration = deltaAnimationGeneration
+        isDeltaVisible = false
+
+        if Motion.reduceMotion {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = Motion.easeOut
+                deltaLabel.animator().alphaValue = 0.0
+            } completionHandler: { [weak self] in
+                guard let self = self, self.deltaAnimationGeneration == exitGeneration else { return }
+                self.activeDeltaTokens = 0
+                self.deltaWidthConstraint?.constant = 0
+                self.onContentSizeChanged?()
+            }
+            return
+        }
+
+        let fromTransform = deltaLabel.layer?.presentation()?.transform ?? CATransform3DIdentity
+        let endTransform = centeredDeltaTransform(dy: 4, scale: 0.94)
+        deltaLabel.layer?.transform = endTransform
+
+        let transformAnim = CABasicAnimation(keyPath: "transform")
+        transformAnim.fromValue = fromTransform
+        transformAnim.toValue = endTransform
+        transformAnim.duration = 0.18
+        transformAnim.timingFunction = Motion.easeOut
+        deltaLabel.layer?.add(transformAnim, forKey: "deltaMotion")
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.18
+            ctx.timingFunction = Motion.easeOut
+            deltaLabel.animator().alphaValue = 0.0
+            deltaWidthConstraint?.animator().constant = 0
+        } completionHandler: { [weak self] in
+            guard let self = self, self.deltaAnimationGeneration == exitGeneration else { return }
+            self.activeDeltaTokens = 0
+            self.deltaLabel.layer?.removeAnimation(forKey: "deltaMotion")
+            self.deltaLabel.layer?.transform = CATransform3DIdentity
+            self.onContentSizeChanged?()
+        }
     }
 }
 
@@ -381,6 +546,10 @@ private final class MetricPillView: NSView {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) not supported")
+    }
+
+    var baselineAnchor: NSLayoutYAxisAnchor {
+        valLabel.firstBaselineAnchor
     }
 
     func setValue(_ text: String, valueColor: NSColor) {
@@ -531,6 +700,9 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
 
         dashboardView.onBadgeTap = { [weak self] in
             self?.cycleSelectedAgent()
+        }
+        dashboardView.onContentSizeChanged = { [weak self] in
+            self?.updateScrollDocumentSize()
         }
 
         dividerView.wantsLayer = true

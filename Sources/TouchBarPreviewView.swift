@@ -50,6 +50,9 @@ final class TouchBarPreviewView: NSView {
         dashboardView.onBadgeTap = { [weak self] in
             self?.onCycleAgent?()
         }
+        dashboardView.onContentSizeChanged = { [weak self] in
+            self?.updateDocumentSize()
+        }
         oledDocumentView.addSubview(dashboardView)
         NSLayoutConstraint.activate([
             dashboardView.leadingAnchor.constraint(equalTo: oledDocumentView.leadingAnchor, constant: 2),
