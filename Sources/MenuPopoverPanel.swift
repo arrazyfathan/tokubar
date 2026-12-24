@@ -74,6 +74,7 @@ final class MenuPopoverPanel: NSWindow {
     private let modeCaption = NSTextField(wrappingLabelWithString: "")
     private let menuBarSwitch = NSSwitch()
     private let controlStripSwitch = NSSwitch()
+    private let hideCloseButtonSwitch = NSSwitch()
     private let rexIdleSwitch = NSSwitch()
 
     // About tab controls
@@ -465,15 +466,20 @@ final class MenuPopoverPanel: NSWindow {
         controlStripSwitch.target = self
         controlStripSwitch.action = #selector(controlStripSwitchChanged)
 
+        hideCloseButtonSwitch.controlSize = .mini
+        hideCloseButtonSwitch.target = self
+        hideCloseButtonSwitch.action = #selector(hideCloseButtonSwitchChanged)
+
         rexIdleSwitch.controlSize = .mini
         rexIdleSwitch.target = self
         rexIdleSwitch.action = #selector(rexIdleSwitchChanged)
 
         let r0 = makeDetailedSwitchRow("Show menu bar icon", subtitle: "Reopen TokuBar from Spotlight or Applications anytime", toggle: menuBarSwitch)
         let r1 = makeDetailedSwitchRow("Control Strip pill", subtitle: "Quick toggle button on the right side of the Touch Bar", toggle: controlStripSwitch)
-        let r2 = makeDetailedSwitchRow("Show in Rex when idle", subtitle: "Keep Touch Bar active even when no agent process is running", toggle: rexIdleSwitch)
+        let r2 = makeDetailedSwitchRow("Hide Touch Bar close button", subtitle: "Remove the left × button while keeping the Control Strip", toggle: hideCloseButtonSwitch)
+        let r3 = makeDetailedSwitchRow("Show in Rex when idle", subtitle: "Keep Touch Bar active even when no agent process is running", toggle: rexIdleSwitch)
 
-        populateCard(displayCard, rows: [modeBlock, r0, r1, r2])
+        populateCard(displayCard, rows: [modeBlock, r0, r1, r2, r3])
         displayGroup.addArrangedSubview(displayTitle)
         displayGroup.addArrangedSubview(displayCard)
         displayCard.widthAnchor.constraint(equalTo: displayGroup.widthAnchor).isActive = true
@@ -1053,6 +1059,7 @@ final class MenuPopoverPanel: NSWindow {
 
         menuBarSwitch.state = prefs.showMenuBarIcon ? .on : .off
         controlStripSwitch.state = prefs.showControlStripPill ? .on : .off
+        hideCloseButtonSwitch.state = prefs.hideTouchBarCloseButton ? .on : .off
         rexIdleSwitch.state = prefs.showInRexWhenIdle ? .on : .off
     }
 
@@ -1135,6 +1142,11 @@ final class MenuPopoverPanel: NSWindow {
     @objc private func controlStripSwitchChanged() {
         Preferences.shared.showControlStripPill = (controlStripSwitch.state == .on)
         refreshPreview(animated: false)
+        onPreferencesChanged?()
+    }
+
+    @objc private func hideCloseButtonSwitchChanged() {
+        Preferences.shared.hideTouchBarCloseButton = (hideCloseButtonSwitch.state == .on)
         onPreferencesChanged?()
     }
 

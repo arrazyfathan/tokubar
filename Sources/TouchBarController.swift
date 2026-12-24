@@ -5,6 +5,7 @@ import QuartzCore
 private extension NSTouchBarItem.Identifier {
     static let trayItem = NSTouchBarItem.Identifier("com.tokubar.tray")
     static let tokenDashboard = NSTouchBarItem.Identifier("com.tokubar.dashboard")
+    static let hiddenCloseButton = NSTouchBarItem.Identifier("com.tokubar.hiddenCloseButton")
 }
 
 private final class TouchBarDocumentView: NSView {
@@ -498,6 +499,7 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     private let switcherControl = NSSegmentedControl()
 
     private(set) var isModalPresented = false
+    private var appliedHideCloseButton = false
     private var manuallyDismissedForBundleID: String?
     private var currentSnapshots: [AgentSessionSnapshot] = []
     private var selectedAgent: AgentKind?
@@ -524,6 +526,8 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     private func setupModalTouchBar() {
         modalTouchBar.delegate = self
         modalTouchBar.defaultItemIdentifiers = [.tokenDashboard]
+        appliedHideCloseButton = Preferences.shared.hideTouchBarCloseButton
+        modalTouchBar.escapeKeyReplacementItemIdentifier = appliedHideCloseButton ? .hiddenCloseButton : nil
 
         dashboardView.onBadgeTap = { [weak self] in
             self?.cycleSelectedAgent()
@@ -586,8 +590,22 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
 
     func start() {
         guard bridge.isAvailable else { return }
-        bridge.setShowsCloseBoxWhenFrontMost(true)
+        updateCloseButtonVisibility()
         updateControlStripVisibility()
+    }
+
+    func updateCloseButtonVisibility() {
+        let hideClose = Preferences.shared.hideTouchBarCloseButton
+        let targetEscId: NSTouchBarItem.Identifier? = hideClose ? .hiddenCloseButton : nil
+        let changed = (modalTouchBar.escapeKeyReplacementItemIdentifier != targetEscId) || (appliedHideCloseButton != hideClose)
+        appliedHideCloseButton = hideClose
+        modalTouchBar.escapeKeyReplacementItemIdentifier = targetEscId
+        guard bridge.isAvailable else { return }
+        bridge.setShowsCloseBoxWhenFrontMost(!hideClose)
+        if changed && isModalPresented {
+            bridge.dismissSystemModal(modalTouchBar)
+            bridge.presentSystemModal(modalTouchBar, placement: 0, systemTrayIdentifier: .trayItem)
+        }
     }
 
     func stop() {
@@ -668,7 +686,10 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     func presentModal() {
         guard bridge.isAvailable else { return }
         manuallyDismissedForBundleID = nil
-        bridge.setShowsCloseBoxWhenFrontMost(true)
+        let hideClose = Preferences.shared.hideTouchBarCloseButton
+        appliedHideCloseButton = hideClose
+        modalTouchBar.escapeKeyReplacementItemIdentifier = hideClose ? .hiddenCloseButton : nil
+        bridge.setShowsCloseBoxWhenFrontMost(!hideClose)
         bridge.presentSystemModal(modalTouchBar, placement: 0, systemTrayIdentifier: .trayItem)
         isModalPresented = true
     }
@@ -740,6 +761,16 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
             let item = NSCustomTouchBarItem(identifier: identifier)
             item.view = scrollView
             item.visibilityPriority = .high
+            return item
+        case .hiddenCloseButton:
+            let item = NSCustomTouchBarItem(identifier: identifier)
+            let emptyView = NSView(frame: NSRect(x: 0, y: 0, width: 0, height: 30))
+            emptyView.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                emptyView.widthAnchor.constraint(equalToConstant: 0),
+                emptyView.heightAnchor.constraint(equalToConstant: 30),
+            ])
+            item.view = emptyView
             return item
         default:
             return nil

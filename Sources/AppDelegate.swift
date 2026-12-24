@@ -109,6 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self = self else { return }
             self.statusItem.isVisible = Preferences.shared.showMenuBarIcon
             self.touchBarController.updateControlStripVisibility()
+            self.touchBarController.updateCloseButtonVisibility()
             switch Preferences.shared.displayMode {
             case .always:
                 self.touchBarController.presentModal()

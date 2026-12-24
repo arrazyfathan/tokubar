@@ -417,6 +417,7 @@ final class Preferences {
         static let sectionEnabledPrefix = "tokubar.section.enabled."
         static let showMenuBarIcon = "tokubar.showMenuBarIcon"
         static let showControlStripPill = "tokubar.showControlStripPill"
+        static let hideTouchBarCloseButton = "tokubar.hideTouchBarCloseButton"
         static let showInRexWhenIdle = "tokubar.showInRexWhenIdle"
         static let showStatusDot = "tokubar.showStatusDot"
         static let showAgentName = "tokubar.showAgentName"
@@ -494,6 +495,11 @@ final class Preferences {
     var showControlStripPill: Bool {
         get { bool(forKey: Keys.showControlStripPill, default: true) }
         set { defaults.set(newValue, forKey: Keys.showControlStripPill) }
+    }
+
+    var hideTouchBarCloseButton: Bool {
+        get { bool(forKey: Keys.hideTouchBarCloseButton, default: false) }
+        set { defaults.set(newValue, forKey: Keys.hideTouchBarCloseButton) }
     }
 
     var showInRexWhenIdle: Bool {
