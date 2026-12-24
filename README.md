@@ -1,31 +1,79 @@
-# TokuBar
+<div align="center">
+  <a href="https://toku.arrazyfathan.com">
+    <img src="docs/assets/appicon.png" alt="TokuBar app icon" width="88" height="88" />
+  </a>
 
-**TokuBar** (*Token Usage Bar*) is a lightweight, zero-dependency native macOS Touch Bar and menu bar utility that displays live AI coding agent quotas, context window usage, and token counters whenever **Antigravity**, **Codex**, **Claude Code**, **OpenCode**, **CommandCode**, or **Rex** (with active agents) is focused.
+  <h1>TokuBar</h1>
 
-- **Pure Swift + AppKit** — no Electron, no WebView, no external dependencies
-- **~512 KB** universal binary (`arm64` + `x86_64`) — runs natively on both Apple Silicon and Intel Touch Bar MacBook Pros
-- **Instant `<60ms` log watcher** via macOS kernel kqueue (`DispatchSourceFileSystemObject`)
-- **Built by Ar Razy Fathan Rabbani**
+  <p><strong>Token usage, right on your Touch Bar.</strong></p>
+
+  <p>
+    <em>Make Touch Bar great again.</em> Everyone wrote off Apple’s Touch Bar as a gimmick —<br />
+    TokuBar turns that strip of glass into a live, <code>&lt;60 ms</code> HUD for your AI coding agents.
+  </p>
+
+  <p>
+    <a href="https://toku.arrazyfathan.com"><strong>Website</strong></a> ·
+    <a href="https://toku.arrazyfathan.com/#demo"><strong>Interactive Demo</strong></a> ·
+    <a href="https://github.com/arrazyfathan/tokubar/releases/latest"><strong>Download Latest DMG</strong></a> ·
+    <a href="docs/ARCHITECTURE.md"><strong>Architecture</strong></a>
+  </p>
+
+  <p>
+    <a href="https://github.com/arrazyfathan/tokubar/releases/latest"><img src="https://img.shields.io/github/v/release/arrazyfathan/tokubar?style=flat-square&color=0071e3&label=release" alt="Latest Release" /></a>
+    <img src="https://img.shields.io/badge/macOS-13.0%2B-1d1d1f?style=flat-square" alt="macOS 13.0+" />
+    <img src="https://img.shields.io/badge/binary-512%20KB%20Universal-1d1d1f?style=flat-square" alt="512 KB Universal Binary" />
+    <img src="https://img.shields.io/badge/stack-Pure%20Swift%20%2B%20AppKit-1d1d1f?style=flat-square" alt="Pure Swift and AppKit" />
+    <img src="https://img.shields.io/badge/hardware-Touch%20Bar%20MacBook%20Pro-6e6e73?style=flat-square" alt="Touch Bar MacBook Pro" />
+  </p>
+
+  <br />
+
+  <a href="https://toku.arrazyfathan.com">
+    <img src="docs/assets/banner.png" alt="TokuBar — Token usage, right on your Touch Bar" width="100%" />
+  </a>
+</div>
+
+<br />
+
+> [!NOTE]
+> **Hardware Requirement:** TokuBar is built specifically for **MacBook Pro models with a physical Touch Bar** (Apple Silicon M1/M2 13" and Intel Touch Bar models) running **macOS 13.0 or later**.
 
 ---
 
-## Features
+## Live on the Touch Bar
 
-### Live Physical Touch Bar & Control Strip
-- **Auto-Show Focus Detection:** Automatically displays on the Touch Bar when focusing **Antigravity**, **Codex Desktop**, **Claude Desktop**, **OpenCode Desktop**, **CommandCode Desktop**, **Rex** (with active or recent agents), or other terminals (**Ghostty**, **iTerm2**, **Terminal**, **Warp**, **WezTerm**, **Kitty**) with a running agent CLI.
-- **5-Hour & Weekly Remaining Quotas (`5H` / `7D`):** Live remaining quota bars for **Antigravity** (via `agy usage --json`) and **Codex** (via session `rate_limits`), color-coded green → orange (`≤25%`) → red (`≤10%`).
-- **Context Window Gauge (`CTX`):** Live context window saturation based on the latest turn's prompt size vs. the active model's context window.
-- **Human-Readable Model & Effort:** Formats raw slugs into clean labels such as `Gemini Neon · High`, `GPT-6.3 Astra · High`, and `DeepSeek V4.1 Flash Fast`.
-- **Real Brand Icons:** Bundles crisp Retina icons for Antigravity, Codex, Claude, OpenCode, and CommandCode.
-- **Horizontally Scrollable Strip:** Slide left/right on the Touch Bar whenever additional optional metrics (`IN`, `OUT`, `CACHE`, `TOT`, `$`) are enabled.
-- **Control Strip Pill:** Optional compact pill pinned to the right-side Control Strip to toggle the full bar anytime.
+Real captures directly from a MacBook Pro Touch Bar running TokuBar across all five supported agents:
 
-### Native Settings Window (`Layout` · `Agents` · `Appearance` · `General` · `About`)
-- **Realistic Interactive Touch Bar Preview:** 2.5D MacBook Pro aluminum keyboard deck + recessed OLED Touch Bar preview synced 1:1 with your physical Touch Bar.
-- **Drag-to-Reorder Sections:** Drag any of the 9 sections (`Agent & Model`, `5H`, `7D`, `CTX`, `$`, `IN`, `OUT`, `CACHE`, `TOT`) to customize left-to-right order in real time, with per-section toggles and one-click reset.
-- **Native Light / Dark Appearance:** Supports `System`, `Light`, and `Dark` themes with solid macOS surfaces (no washed-out glass blur).
-- **One-Click In-App Updates:** Checks public GitHub Releases (`arrazyfathan/tokubar`), downloads the latest Universal DMG with live progress, verifies its SHA-256 checksum (`CryptoKit`) and code signature, swaps the app bundle, and relaunches automatically.
-- **Minimal Optional Menu Bar Icon:** Clean icon-only menu bar trigger that can be hidden completely; reopen **TokuBar** from Spotlight or `/Applications` anytime to open the dedicated Settings window.
+**Antigravity** — Model & effort, live `5H` & `7D` remaining quotas, `CTX` gauge, and total tokens
+<img src="docs/assets/touchbar/antigravity.png" alt="TokuBar on Touch Bar showing Antigravity Gemini Neon High with 5H 37%, 7D 34%, CTX 15%, and 6.22M total tokens" width="100%" />
+
+**Codex** — Color-coded quota alerts (red at `≤10%`), orange context warning (`82%`), and total tokens
+<img src="docs/assets/touchbar/codex.png" alt="TokuBar on Touch Bar showing Codex GPT-6.3 Astra High with 5H 0%, 7D 0%, CTX 82%, and 43.26M total tokens" width="100%" />
+
+**Claude Code** — Deduplicated message streaming, live `CTX` gauge, and total tokens
+<img src="docs/assets/touchbar/claude.png" alt="TokuBar on Touch Bar showing Claude Code with CTX 19% and 47.9k total tokens" width="100%" />
+
+**OpenCode** — Read-only SQLite + WAL watcher with live `CTX` and token counts
+<img src="docs/assets/touchbar/opencode.png" alt="TokuBar on Touch Bar showing OpenCode with CTX 21% and 304.3k total tokens" width="100%" />
+
+**CommandCode** — Live `CTX`, token counter, and `$` session cost
+<img src="docs/assets/touchbar/commandcode.png" alt="TokuBar on Touch Bar showing CommandCode with CTX 20%, 51.9k tokens, and $0.003 session cost" width="100%" />
+
+Want to try dragging sections, toggling metrics, and switching agents in your browser? Open the **[interactive demo on toku.arrazyfathan.com](https://toku.arrazyfathan.com/#demo)**.
+
+---
+
+## Highlights
+
+- **Pure Swift + AppKit (~512 KB):** Zero third-party dependencies, no Electron, no WebView, no background bloat. Ships as a Universal binary (`arm64` + `x86_64`).
+- **Instant `<60 ms` Log Watcher:** Uses macOS kernel `kqueue` (`DispatchSourceFileSystemObject`) to watch local session transcripts and SQLite WAL files directly — no polling loops, no wrappers, no config changes.
+- **Auto-Show on Focus:** Automatically presents on the Touch Bar when focusing supported agent apps or terminals (**Ghostty**, **iTerm2**, **Terminal**, **Warp**, **WezTerm**, **Kitty**) with an active agent session.
+- **Headroom & Context at a Glance:** Live `5H` and `7D` remaining quota gauges shift cleanly from green → orange (`≤25%`) → red (`≤10%`), paired with a live `CTX` prompt-saturation bar.
+- **Nine Modular Sections, Your Order:** Drag-to-reorder and toggle `Agent & Model`, `5H`, `7D`, `CTX`, `$`, `IN`, `OUT`, `CACHE`, and `TOT` in real time from the native Settings window (`System` / `Light` / `Dark`). Swipe horizontally on the Touch Bar whenever extra metrics are enabled.
+- **Control Strip Pill & Optional Menu Bar Icon:** Pin a compact toggle pill to the right-side Control Strip, keep a minimal menu bar trigger, or hide it completely and open TokuBar from Spotlight.
+- **Private & Local by Design:** No accounts, no analytics, no cloud sync. Reads only the local files your coding agents already write to disk.
+- **Verified In-App Updates:** Checks GitHub Releases, downloads the latest universal DMG, verifies its SHA-256 checksum (`CryptoKit`) and code signature, swaps itself in, and relaunches automatically.
 
 ---
 
@@ -33,22 +81,28 @@
 
 | Agent | Local Data Source | Metrics |
 | --- | --- | --- |
-| **Antigravity** (`agy` CLI & Desktop) | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`, `~/.gemini/antigravity/brain/...`, `agy usage --json` | Model & Effort, `5H` & `7D` remaining, `CTX`, IN/OUT/CACHE/TOT |
-| **Codex** (`codex` CLI & Desktop) | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` | Model & Effort, `5H` & `7D` remaining, `CTX`, IN/OUT/CACHE/TOT |
-| **Claude Code** (`claude` CLI & Desktop) | `~/.claude/projects/*/*.jsonl` (deduplicated by `message.id`) | Model, `CTX`, IN/OUT/CACHE/TOT |
-| **OpenCode** (`opencode`) | `~/.local/share/opencode/opencode.db` (read-only SQLite3 + `-wal` watch) | Model & Effort, `CTX`, Cost, IN/OUT/CACHE/TOT |
-| **CommandCode** (`commandcode`) | `~/.commandcode/projects/*/*.jsonl` + `.meta.json` | Model & Effort, `CTX`, Cost, IN/OUT/CACHE/TOT |
+| **Antigravity** (`agy` CLI & Desktop) | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`, `agy usage --json` | Model & Effort, `5H` & `7D` remaining, `CTX`, `IN` / `OUT` / `CACHE` / `TOT` |
+| **Codex** (`codex` CLI & Desktop) | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` | Model & Effort, `5H` & `7D` remaining, `CTX`, `IN` / `OUT` / `CACHE` / `TOT` |
+| **Claude Code** (`claude` CLI & Desktop) | `~/.claude/projects/*/*.jsonl` (deduplicated by `message.id`) | Model, `CTX`, `IN` / `OUT` / `CACHE` / `TOT` |
+| **OpenCode** (`opencode`) | `~/.local/share/opencode/opencode.db` (read-only SQLite3 + `-wal` watch) | Model & Effort, `CTX`, Cost (`$`), `IN` / `OUT` / `CACHE` / `TOT` |
+| **CommandCode** (`commandcode`) | `~/.commandcode/projects/*/*.jsonl` + `.meta.json` | Model & Effort, `CTX`, Cost (`$`), `IN` / `OUT` / `CACHE` / `TOT` |
 
 ---
 
 ## Installation
 
-### Option 1: Install from DMG Release
-1. Download the latest `TokuBar-vX.Y.Z-universal.dmg` from **GitHub Releases**.
-2. Open the DMG and drag **TokuBar.app** into **Applications**.
-3. Launch **TokuBar** from Spotlight or `/Applications`.
+### Option 1: Download DMG Release
 
-> **Note on ad-hoc signed releases:** Since TokuBar uses macOS private Touch Bar APIs (`DFRFoundation.framework`) and is distributed outside the Mac App Store, macOS Gatekeeper may warn on first open. Right-click `TokuBar.app` → **Open**, or run `xattr -dr com.apple.quarantine /Applications/TokuBar.app`.
+1. Download the latest `TokuBar-vX.Y.Z-universal.dmg` from **[GitHub Releases](https://github.com/arrazyfathan/tokubar/releases/latest)** or **[toku.arrazyfathan.com](https://toku.arrazyfathan.com/#download)**.
+2. Open the DMG and drag **TokuBar.app** into **Applications**.
+3. Launch **TokuBar** from Spotlight or `/Applications`, then focus any supported coding agent.
+
+> [!TIP]
+> **First-launch Gatekeeper note:** Because TokuBar uses private macOS Touch Bar APIs (`DFRFoundation.framework`) and is distributed outside the Mac App Store with an ad-hoc signature, macOS may warn on first open. Right-click `TokuBar.app` → **Open**, or run:
+>
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/TokuBar.app
+> ```
 
 ### Option 2: Build from Source
 
@@ -75,7 +129,7 @@ open build/TokuBar.app
 
 ### CLI Diagnostics (`--dump`)
 
-Inspect all 5 agent parsers, Rex process tree detection, and Touch Bar bridge availability directly in your terminal:
+Inspect all agent parsers and Touch Bar bridge availability directly in your terminal:
 
 ```bash
 ./build/TokuBar.app/Contents/MacOS/TokuBar --dump
@@ -88,25 +142,23 @@ Inspect all 5 agent parsers, Rex process tree detection, and Touch Bar bridge av
 TokuBar ships with two GitHub Actions workflows:
 
 - **CI** ([ci.yml](.github/workflows/ci.yml)): Compiles a universal binary on every push and pull request to `main`.
-- **Auto Release** ([release.yml](.github/workflows/release.yml)): Triggered automatically when pushing a version tag (`v*`, e.g., `v1.0.0`) or via manual **Run workflow**:
+- **Auto Release** ([release.yml](.github/workflows/release.yml)): Triggered automatically on pushing a version tag (`v*`, e.g. `v1.3.0`) or via manual **Run workflow**:
   1. Stamps `CFBundleShortVersionString` and `CFBundleVersion` in `Info.plist`.
   2. Compiles a Universal Binary (`arm64` + `x86_64`) on `macos-15`.
-  3. Packages `TokuBar-<tag>-universal.dmg` (with `Applications` drag-to-install link) and a `.sha256` checksum.
-  4. Publishes a GitHub Release with auto-generated release notes and attached DMG + SHA256 files.
-
-To cut a release:
+  3. Packages `TokuBar-<tag>-universal.dmg` and its `.sha256` checksum.
+  4. Publishes a GitHub Release with auto-generated release notes and attached DMG + SHA-256 files.
 
 ```bash
-git tag v1.0.0
-git push origin v1.0.0
+git tag v1.3.1
+git push origin v1.3.1
 ```
 
 ---
 
 ## Architecture
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details on the `DFRFoundation` Touch Bar bridge, kqueue file watcher, parser schemas, and motion/UI design principles.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details on the `DFRFoundation` Touch Bar bridge, `kqueue` file watcher, parser schemas, and motion/UI design principles.
 
 ## Author
 
-Built by **Ar Razy Fathan Rabbani**.
+Built by **Ar Razy Fathan Rabbani** · [toku.arrazyfathan.com](https://toku.arrazyfathan.com)
