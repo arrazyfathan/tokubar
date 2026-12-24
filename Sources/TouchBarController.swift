@@ -212,6 +212,8 @@ final class TokenDashboardView: NSView {
 
         guard let snap = snapshot else {
             setPulse(active: false)
+            badgeContainer.setLiquidGlass(prefs.liquidGlassBadge)
+            badgeContainer.setCornerRadius(CGFloat(prefs.badgeCornerRadius))
             badgeContainer.setThinking(false)
             badgeContainer.isHidden = false
             statusDot.isHidden = !prefs.showStatusDot
@@ -240,6 +242,8 @@ final class TokenDashboardView: NSView {
         let showBadge = prefs.isSectionEnabled(.agentBadge)
         badgeContainer.isHidden = !showBadge
         if showBadge {
+            badgeContainer.setLiquidGlass(prefs.liquidGlassBadge)
+            badgeContainer.setCornerRadius(CGFloat(prefs.badgeCornerRadius))
             badgeContainer.setStyle(prefs.dynamicBrandGlow ? .brand(snap.agent) : .classic)
             badgeContainer.setThinking(snap.isThinking)
             statusDot.isHidden = !prefs.showStatusDot
@@ -821,6 +825,15 @@ final class ThinkingGlowBadgeView: NSView {
 
     private let badgeFillLayer = CALayer()
 
+    // Optional Liquid Glass optical stack (translucent body + curved meniscus sheen + Fresnel rim)
+    private let liquidGlassRoot = CALayer()
+    private let liquidBodyGradient = CAGradientLayer()
+    private let liquidTopSheenLayer = CAGradientLayer()
+    private let liquidRimContainer = CALayer()
+    private let liquidRimGradient = CAGradientLayer()
+    private let liquidRimMask = CAShapeLayer()
+    private let liquidInnerRimLayer = CAShapeLayer()
+
     private let innerRimRoot = CALayer()
     private let innerWashContainer = CALayer()
     private let innerWashGradient = CAGradientLayer()
@@ -835,14 +848,16 @@ final class ThinkingGlowBadgeView: NSView {
     private let specularMask = CAShapeLayer()
 
     private var isThinkingActive = false
+    private var isLiquidGlassEnabled = false
     private var glowGeneration = 0
     private var currentStyle: ThinkingGlowStyle = .classic
     private var currentPalette: ThinkingGlowPalette = .classic
 
-    private let cornerRadius: CGFloat = 6.5
+    private var cornerRadius: CGFloat = 6.5
     private let outerBleed: CGFloat = 6.0
 
     private static let idleFillColor = NSColor(white: 0.18, alpha: 1.0).cgColor
+    private static let liquidIdleFillColor = CGColor(srgbRed: 0.085, green: 0.095, blue: 0.125, alpha: 0.74)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -906,6 +921,57 @@ final class ThinkingGlowBadgeView: NSView {
         badgeFillLayer.cornerCurve = .continuous
         badgeFillLayer.backgroundColor = Self.idleFillColor
 
+        // 2b. Optional Liquid Glass material (curved specular sheen + caustic bounce + Fresnel bevel)
+        liquidGlassRoot.opacity = 0.0
+        liquidGlassRoot.cornerRadius = cornerRadius
+        liquidGlassRoot.cornerCurve = .continuous
+        liquidGlassRoot.masksToBounds = true
+
+        // Non-flipped NSView coordinates: y = 1.0 is top, y = 0.0 is bottom
+        liquidBodyGradient.startPoint = CGPoint(x: 0.5, y: 1.0)
+        liquidBodyGradient.endPoint = CGPoint(x: 0.5, y: 0.0)
+        liquidBodyGradient.colors = [
+            CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.22),
+            CGColor(srgbRed: 0.88, green: 0.94, blue: 1.0, alpha: 0.08),
+            CGColor(srgbRed: 0.78, green: 0.86, blue: 1.0, alpha: 0.03),
+            CGColor(srgbRed: 0.90, green: 0.95, blue: 1.0, alpha: 0.14),
+        ]
+        liquidBodyGradient.locations = [0.0, 0.36, 0.76, 1.0]
+
+        liquidTopSheenLayer.startPoint = CGPoint(x: 0.5, y: 1.0)
+        liquidTopSheenLayer.endPoint = CGPoint(x: 0.5, y: 0.0)
+        liquidTopSheenLayer.colors = [
+            CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.34),
+            CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.11),
+            CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.0),
+            CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.0),
+        ]
+        liquidTopSheenLayer.locations = [0.0, 0.24, 0.50, 1.0]
+
+        liquidRimGradient.startPoint = CGPoint(x: 0.16, y: 1.0)
+        liquidRimGradient.endPoint = CGPoint(x: 0.84, y: 0.0)
+        liquidRimGradient.colors = [
+            CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.62),
+            CGColor(srgbRed: 0.92, green: 0.96, blue: 1.0, alpha: 0.24),
+            CGColor(srgbRed: 0.85, green: 0.92, blue: 1.0, alpha: 0.10),
+            CGColor(srgbRed: 0.92, green: 0.96, blue: 1.0, alpha: 0.22),
+            CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.40),
+        ]
+        liquidRimGradient.locations = [0.0, 0.26, 0.50, 0.78, 1.0]
+        configureStrokeMask(liquidRimMask, lineWidth: 1.1)
+        liquidRimContainer.opacity = 1.0
+        liquidRimContainer.addSublayer(liquidRimGradient)
+        liquidRimContainer.mask = liquidRimMask
+
+        liquidInnerRimLayer.fillColor = nil
+        liquidInnerRimLayer.strokeColor = CGColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.28)
+        liquidInnerRimLayer.lineWidth = 0.75
+
+        liquidGlassRoot.addSublayer(liquidBodyGradient)
+        liquidGlassRoot.addSublayer(liquidTopSheenLayer)
+        liquidGlassRoot.addSublayer(liquidInnerRimLayer)
+        liquidGlassRoot.addSublayer(liquidRimContainer)
+
         // 3. Soft inner glass bleed + crisp circulating rim + feathered bright core
         innerRimRoot.opacity = 0.0
         innerRimRoot.cornerRadius = cornerRadius
@@ -941,6 +1007,7 @@ final class ThinkingGlowBadgeView: NSView {
 
         root.addSublayer(outerBloomRoot)
         root.addSublayer(badgeFillLayer)
+        root.addSublayer(liquidGlassRoot)
         root.addSublayer(innerRimRoot)
     }
 
@@ -993,15 +1060,32 @@ final class ThinkingGlowBadgeView: NSView {
         outerMidGradient.bounds = CGRect(x: 0, y: 0, width: outerSide, height: outerSide)
         outerMidGradient.position = bleedCenter
 
-        let outerPillPath = roundedPath(in: pillInBleed, radius: cornerRadius)
+        let effectiveR = clampedCornerRadius(for: b)
+
+        let outerPillPath = roundedPath(in: pillInBleed, radius: effectiveR)
         outerWideMask.frame = bleedBounds
         outerWideMask.path = outerPillPath
         outerMidMask.frame = bleedBounds
         outerMidMask.path = outerPillPath
 
         badgeFillLayer.frame = b
+        badgeFillLayer.cornerRadius = effectiveR
+
+        liquidGlassRoot.frame = b
+        liquidGlassRoot.cornerRadius = effectiveR
+        liquidBodyGradient.frame = b
+        liquidTopSheenLayer.frame = b
+        liquidRimContainer.frame = b
+        liquidRimGradient.frame = b
+        let rimRect = b.insetBy(dx: 0.55, dy: 0.55)
+        liquidRimMask.frame = b
+        liquidRimMask.path = roundedPath(in: rimRect, radius: max(0, effectiveR - 0.55))
+        let innerRimRect = b.insetBy(dx: 1.35, dy: 1.35)
+        liquidInnerRimLayer.frame = b
+        liquidInnerRimLayer.path = roundedPath(in: innerRimRect, radius: max(0, effectiveR - 1.35))
 
         innerRimRoot.frame = b
+        innerRimRoot.cornerRadius = effectiveR
         innerWashContainer.frame = b
         coreBorderContainer.frame = b
         specularContainer.frame = b
@@ -1015,22 +1099,52 @@ final class ThinkingGlowBadgeView: NSView {
         specularGradient.position = innerCenter
 
         innerWashMask.frame = b
-        innerWashMask.path = roundedPath(in: b, radius: cornerRadius)
+        innerWashMask.path = roundedPath(in: b, radius: effectiveR)
 
         let coreRect = b.insetBy(dx: 0.85, dy: 0.85)
         coreBorderMask.frame = b
-        coreBorderMask.path = roundedPath(in: coreRect, radius: max(1, cornerRadius - 0.85))
+        coreBorderMask.path = roundedPath(in: coreRect, radius: max(0, effectiveR - 0.85))
 
         let specRect = b.insetBy(dx: 0.65, dy: 0.65)
         specularMask.frame = b
-        specularMask.path = roundedPath(in: specRect, radius: max(1, cornerRadius - 0.65))
+        specularMask.path = roundedPath(in: specRect, radius: max(0, effectiveR - 0.65))
 
         CATransaction.commit()
     }
 
+    private func clampedCornerRadius(for rect: CGRect) -> CGFloat {
+        min(max(0, cornerRadius), rect.width * 0.5, rect.height * 0.5)
+    }
+
     private func roundedPath(in rect: CGRect, radius: CGFloat) -> CGPath {
-        let clampedR = min(radius, rect.width * 0.5, rect.height * 0.5)
+        let clampedR = min(max(0, radius), rect.width * 0.5, rect.height * 0.5)
         return CGPath(roundedRect: rect, cornerWidth: clampedR, cornerHeight: clampedR, transform: nil)
+    }
+
+    func setCornerRadius(_ radius: CGFloat) {
+        let clamped = max(0, min(20, radius))
+        guard abs(clamped - cornerRadius) > 0.01 else { return }
+        cornerRadius = clamped
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+    }
+
+    func setLiquidGlass(_ enabled: Bool) {
+        guard enabled != isLiquidGlassEnabled else { return }
+        isLiquidGlassEnabled = enabled
+        animateOpacity(on: liquidGlassRoot, to: enabled ? 1.0 : 0.0, duration: 0.22)
+        animateOpacity(on: liquidRimContainer, to: isThinkingActive ? 0.52 : 1.0, duration: 0.22)
+        animateFillColor(to: resolvedFillColor(), duration: 0.22)
+    }
+
+    private func resolvedFillColor() -> CGColor {
+        if isThinkingActive {
+            if isLiquidGlassEnabled {
+                return currentPalette.fillColor.copy(alpha: 0.78) ?? currentPalette.fillColor
+            }
+            return currentPalette.fillColor
+        }
+        return isLiquidGlassEnabled ? Self.liquidIdleFillColor : Self.idleFillColor
     }
 
     func setStyle(_ style: ThinkingGlowStyle) {
@@ -1054,7 +1168,7 @@ final class ThinkingGlowBadgeView: NSView {
         CATransaction.commit()
 
         if isThinkingActive {
-            animateFillColor(to: palette.fillColor, duration: 0.24)
+            animateFillColor(to: resolvedFillColor(), duration: 0.24)
         }
     }
 
@@ -1068,11 +1182,13 @@ final class ThinkingGlowBadgeView: NSView {
             startOrbitAnimations()
             animateOpacity(on: outerBloomRoot, to: 1.0, duration: 0.32)
             animateOpacity(on: innerRimRoot, to: 1.0, duration: 0.30)
-            animateFillColor(to: currentPalette.fillColor, duration: 0.28)
+            animateOpacity(on: liquidRimContainer, to: 0.52, duration: 0.28)
+            animateFillColor(to: resolvedFillColor(), duration: 0.28)
         } else {
             animateOpacity(on: outerBloomRoot, to: 0.0, duration: 0.42)
             animateOpacity(on: innerRimRoot, to: 0.0, duration: 0.40)
-            animateFillColor(to: Self.idleFillColor, duration: 0.36)
+            animateOpacity(on: liquidRimContainer, to: 1.0, duration: 0.36)
+            animateFillColor(to: resolvedFillColor(), duration: 0.36)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
                 guard let self = self, self.glowGeneration == gen, !self.isThinkingActive else { return }
                 self.stopOrbitAnimations()

@@ -420,6 +420,8 @@ final class Preferences {
         static let showControlStripPill = "tokubar.showControlStripPill"
         static let hideTouchBarCloseButton = "tokubar.hideTouchBarCloseButton"
         static let dynamicBrandGlow = "tokubar.dynamicBrandGlow"
+        static let liquidGlassBadge = "tokubar.liquidGlassBadge"
+        static let badgeCornerRadius = "tokubar.badgeCornerRadius"
         static let showInRexWhenIdle = "tokubar.showInRexWhenIdle"
         static let showStatusDot = "tokubar.showStatusDot"
         static let showAgentName = "tokubar.showAgentName"
@@ -507,6 +509,23 @@ final class Preferences {
     var dynamicBrandGlow: Bool {
         get { bool(forKey: Keys.dynamicBrandGlow, default: false) }
         set { defaults.set(newValue, forKey: Keys.dynamicBrandGlow) }
+    }
+
+    var liquidGlassBadge: Bool {
+        get { bool(forKey: Keys.liquidGlassBadge, default: false) }
+        set { defaults.set(newValue, forKey: Keys.liquidGlassBadge) }
+    }
+
+    /// Model badge corner radius in points (`0` = square, `6.5` = default squircle, `12` = full pill).
+    var badgeCornerRadius: Double {
+        get {
+            if defaults.object(forKey: Keys.badgeCornerRadius) == nil { return 6.5 }
+            return min(12.0, max(0.0, defaults.double(forKey: Keys.badgeCornerRadius)))
+        }
+        set {
+            let clamped = min(12.0, max(0.0, newValue))
+            defaults.set(clamped, forKey: Keys.badgeCornerRadius)
+        }
     }
 
     var showInRexWhenIdle: Bool {

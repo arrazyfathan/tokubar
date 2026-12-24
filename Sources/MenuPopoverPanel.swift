@@ -86,6 +86,9 @@ final class MenuPopoverPanel: NSWindow {
     // Appearance tab controls
     private let themeControl = NSSegmentedControl(labels: ["System", "Light", "Dark"], trackingMode: .selectOne, target: nil, action: nil)
     private let dynamicBrandGlowSwitch = NSSwitch()
+    private let liquidGlassSwitch = NSSwitch()
+    private let cornerRadiusSlider = NSSlider(value: 6.5, minValue: 0.0, maxValue: 12.0, target: nil, action: nil)
+    private let cornerRadiusValueLabel = NSTextField(labelWithString: "6.5 pt")
     private let glowModeSubtitle = NSTextField(labelWithString: "")
     private let glowSimulateBtn = TactilePillButton(title: "Thinking")
     private let glowPreviewGallery = ThinkingGlowGalleryView()
@@ -434,7 +437,7 @@ final class MenuPopoverPanel: NSWindow {
     private func setupAppearanceTab() {
         appearanceTabView.orientation = .vertical
         appearanceTabView.alignment = .leading
-        appearanceTabView.spacing = 16
+        appearanceTabView.spacing = 14
         appearanceTabView.translatesAutoresizingMaskIntoConstraints = false
 
         let appearanceGroup = NSStackView()
@@ -455,9 +458,34 @@ final class MenuPopoverPanel: NSWindow {
         dynamicBrandGlowSwitch.target = self
         dynamicBrandGlowSwitch.action = #selector(dynamicBrandGlowSwitchChanged)
 
+        liquidGlassSwitch.controlSize = .mini
+        liquidGlassSwitch.target = self
+        liquidGlassSwitch.action = #selector(liquidGlassSwitchChanged)
+
+        cornerRadiusSlider.isContinuous = true
+        cornerRadiusSlider.controlSize = .small
+        cornerRadiusSlider.target = self
+        cornerRadiusSlider.action = #selector(cornerRadiusSliderChanged)
+        cornerRadiusSlider.translatesAutoresizingMaskIntoConstraints = false
+        cornerRadiusSlider.widthAnchor.constraint(equalToConstant: 124).isActive = true
+
+        cornerRadiusValueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+        cornerRadiusValueLabel.textColor = .secondaryLabelColor
+        cornerRadiusValueLabel.alignment = .right
+        cornerRadiusValueLabel.translatesAutoresizingMaskIntoConstraints = false
+        cornerRadiusValueLabel.widthAnchor.constraint(equalToConstant: 42).isActive = true
+
+        let radiusControlStack = NSStackView(views: [cornerRadiusSlider, cornerRadiusValueLabel])
+        radiusControlStack.orientation = .horizontal
+        radiusControlStack.alignment = .centerY
+        radiusControlStack.spacing = 8
+        radiusControlStack.translatesAutoresizingMaskIntoConstraints = false
+
         let themeRow = makeControlRow("Theme", subtitle: "Follow macOS or lock light / dark", control: themeControl)
         let glowRow = makeDetailedSwitchRow("Dynamic brand glow", subtitle: "Match thinking glow colors to each agent's brand icon", toggle: dynamicBrandGlowSwitch)
-        populateCard(appearanceCard, rows: [themeRow, glowRow])
+        let glassRow = makeDetailedSwitchRow("Liquid Glass model box", subtitle: "Refractive frosted glass sheen and specular rim on the badge", toggle: liquidGlassSwitch)
+        let radiusRow = makeControlRow("Model box corner radius", subtitle: "Customize badge corners from sharp (0 pt) to full pill (12 pt)", control: radiusControlStack)
+        populateCard(appearanceCard, rows: [themeRow, glowRow, glassRow, radiusRow])
         appearanceGroup.addArrangedSubview(appearanceTitle)
         appearanceGroup.addArrangedSubview(appearanceCard)
         appearanceCard.widthAnchor.constraint(equalTo: appearanceGroup.widthAnchor).isActive = true
@@ -1169,8 +1197,15 @@ final class MenuPopoverPanel: NSWindow {
     }
 
     private func syncGlowPreview(windowVisible: Bool) {
-        let dynamic = Preferences.shared.dynamicBrandGlow
-        glowModeSubtitle.stringValue = dynamic ? "Brand colors" : "Classic cobalt-cyan"
+        let prefs = Preferences.shared
+        let dynamic = prefs.dynamicBrandGlow
+        let liquidGlass = prefs.liquidGlassBadge
+        let radius = CGFloat(prefs.badgeCornerRadius)
+
+        var modeParts: [String] = [dynamic ? "Brand colors" : "Classic cobalt-cyan"]
+        if liquidGlass { modeParts.append("Liquid Glass") }
+        glowModeSubtitle.stringValue = modeParts.joined(separator: " · ")
+
         glowSimulateBtn.title = isSimulatingThinkingGlow ? "Thinking" : "Idle"
         glowSimulateBtn.setActive(isSimulatingThinkingGlow)
 
@@ -1178,7 +1213,19 @@ final class MenuPopoverPanel: NSWindow {
         glowPreviewGallery.setSelectedAgent(activeSelected)
 
         let shouldAnimate = windowVisible && (activeTab == .appearance) && isSimulatingThinkingGlow
-        glowPreviewGallery.update(dynamicBrandGlow: dynamic, thinking: shouldAnimate)
+        glowPreviewGallery.update(
+            dynamicBrandGlow: dynamic,
+            thinking: shouldAnimate,
+            liquidGlass: liquidGlass,
+            cornerRadius: radius
+        )
+    }
+
+    private func formatCornerRadius(_ value: Double) -> String {
+        if abs(value.rounded() - value) < 0.05 {
+            return "\(Int(value.rounded())) pt"
+        }
+        return String(format: "%.1f pt", value)
     }
 
     private func rebuildAgentRows(snapshots: [AgentSessionSnapshot], primary: AgentSessionSnapshot?) {
@@ -1257,6 +1304,9 @@ final class MenuPopoverPanel: NSWindow {
         controlStripSwitch.state = prefs.showControlStripPill ? .on : .off
         hideCloseButtonSwitch.state = prefs.hideTouchBarCloseButton ? .on : .off
         dynamicBrandGlowSwitch.state = prefs.dynamicBrandGlow ? .on : .off
+        liquidGlassSwitch.state = prefs.liquidGlassBadge ? .on : .off
+        cornerRadiusSlider.doubleValue = prefs.badgeCornerRadius
+        cornerRadiusValueLabel.stringValue = formatCornerRadius(prefs.badgeCornerRadius)
         rexIdleSwitch.state = prefs.showInRexWhenIdle ? .on : .off
         syncGlowPreview(windowVisible: isVisible)
     }
@@ -1355,6 +1405,22 @@ final class MenuPopoverPanel: NSWindow {
 
     @objc private func dynamicBrandGlowSwitchChanged() {
         Preferences.shared.dynamicBrandGlow = (dynamicBrandGlowSwitch.state == .on)
+        syncGlowPreview(windowVisible: isVisible)
+        refreshPreview(animated: false)
+        onPreferencesChanged?()
+    }
+
+    @objc private func liquidGlassSwitchChanged() {
+        Preferences.shared.liquidGlassBadge = (liquidGlassSwitch.state == .on)
+        syncGlowPreview(windowVisible: isVisible)
+        refreshPreview(animated: false)
+        onPreferencesChanged?()
+    }
+
+    @objc private func cornerRadiusSliderChanged() {
+        let snapped = (cornerRadiusSlider.doubleValue * 2.0).rounded() / 2.0
+        Preferences.shared.badgeCornerRadius = snapped
+        cornerRadiusValueLabel.stringValue = formatCornerRadius(snapped)
         syncGlowPreview(windowVisible: isVisible)
         refreshPreview(animated: false)
         onPreferencesChanged?()
@@ -2283,8 +2349,10 @@ private final class ThinkingGlowGalleryView: NSView {
         }
     }
 
-    func update(dynamicBrandGlow: Bool, thinking: Bool) {
+    func update(dynamicBrandGlow: Bool, thinking: Bool, liquidGlass: Bool, cornerRadius: CGFloat) {
         for (agent, pill) in pills {
+            pill.setLiquidGlass(liquidGlass)
+            pill.setCornerRadius(cornerRadius)
             pill.setStyle(dynamicBrandGlow ? .brand(agent) : .classic)
             pill.setThinking(thinking)
         }
@@ -2349,7 +2417,7 @@ private final class ThinkingGlowSamplePill: NSView {
             contentStack.leadingAnchor.constraint(equalTo: badgeView.leadingAnchor, constant: 10),
             contentStack.trailingAnchor.constraint(equalTo: badgeView.trailingAnchor, constant: -10),
             contentStack.centerYAnchor.constraint(equalTo: badgeView.centerYAnchor),
-            badgeView.heightAnchor.constraint(equalToConstant: 26),
+            badgeView.heightAnchor.constraint(equalToConstant: 24),
             badgeView.leadingAnchor.constraint(equalTo: leadingAnchor),
             badgeView.trailingAnchor.constraint(equalTo: trailingAnchor),
             badgeView.topAnchor.constraint(equalTo: topAnchor),
@@ -2365,6 +2433,14 @@ private final class ThinkingGlowSamplePill: NSView {
 
     func setThinking(_ active: Bool) {
         badgeView.setThinking(active)
+    }
+
+    func setLiquidGlass(_ enabled: Bool) {
+        badgeView.setLiquidGlass(enabled)
+    }
+
+    func setCornerRadius(_ radius: CGFloat) {
+        badgeView.setCornerRadius(radius)
     }
 
     func setSelected(_ selected: Bool) {
